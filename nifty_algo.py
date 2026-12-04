@@ -19,53 +19,46 @@ import yfinance as yf
 from SmartApi import SmartConnect
 
 # ==============================================================================
-# JS ALGO PRO OPTIONS BOT (9:15 AM - 3:30 PM IST)
-# Indices: NIFTY, BANKNIFTY, SENSEX | ITM + ATM + LIVE ₹6–₹10 OTM SCANNER
-# Logic: EMA 9/15 Cross OR SR Channel (10) + MACD + (Supertrend OR EMA 50) + ADX > 16.5
+# YOUR EXACT ANGEL ONE & TELEGRAM SETUP (RATE-LIMIT SAFE v2)
 # ==============================================================================
-API_KEY = os.getenv("ANGEL_API_KEY", "PWteqQyK").strip()
-CLIENT_CODE = os.getenv("ANGEL_CLIENT_CODE", "J53344693").strip()
-PIN = os.getenv("ANGEL_PIN", "1992").strip()
-TOTP_SECRET = os.getenv("ANGEL_TOTP", "ZU4PXBTL546UV3AKOJSOK2PPTY").strip()
+API_KEY = "PWteqQyK"
+CLIENT_CODE = "J53344693"
+PIN = "1992"
+TOTP_SECRET = "ZU4PXBTL546UV3AKOJSOK2PPTY"
 
-BOT_TOKEN = os.getenv("TELEGRAM_TOKEN", "9274842150:AAG16_g8uks1ute_sEfT5I3G91P_0V5YZ-A").strip()
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "8614440597").strip()
+BOT_TOKEN = "9274842150:AAG16_g8uks1ute_sEfT5I3G91P_0V5YZ-A"
+CHAT_ID = "8614440597"
 
 MIN_ADX = 16.5
-COOLDOWN_SEC = 15 * 60  # Same index par 15 min cooldown
-
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 
 INDICES = {
     "NIFTY": {
-        "exchange": "NSE",
         "opt_exch": "NFO",
-        "spot_name": "Nifty 50",
-        "token": "99926000",
         "yf_ticker": "^NSEI",
         "step": 50,
         "lot_size": 75,
         "itm_steps": 2,
+        "otm_start": 4,   # 200 pts se 450 pts OTM scan (exact ₹6–₹10 zone)
+        "otm_end": 9,
     },
     "BANKNIFTY": {
-        "exchange": "NSE",
         "opt_exch": "NFO",
-        "spot_name": "Nifty Bank",
-        "token": "99926009",
         "yf_ticker": "^NSEBANK",
         "step": 100,
         "lot_size": 30,
         "itm_steps": 2,
+        "otm_start": 5,   # 500 pts se 1000 pts OTM scan
+        "otm_end": 10,
     },
     "SENSEX": {
-        "exchange": "BSE",
         "opt_exch": "BFO",
-        "spot_name": "SENSEX",
-        "token": "99919000",
         "yf_ticker": "^BSESN",
         "step": 100,
         "lot_size": 20,
         "itm_steps": 2,
+        "otm_start": 6,   # 600 pts se 1100 pts OTM scan
+        "otm_end": 11,
     },
 }
 
@@ -146,42 +139,22 @@ def add_indicators(df):
     return df
 
 
-def get_candles(smartApi, meta):
-    abhi = now_ist()
-    try:
-        res = smartApi.getCandleData({
-            "exchange": meta["exchange"],
-            "symboltoken": meta["token"],
-            "interval": "FIVE_MINUTE",
-            "fromdate": (abhi - dt.timedelta(days=4)).strftime("%Y-%m-%d 09:15"),
-            "todate": abhi.strftime("%Y-%m-%d %H:%M"),
-        })
-        if res.get("status") and res.get("data"):
-            df = pd.DataFrame(res["data"], columns=["Time", "Open", "High", "Low", "Close", "Volume"])
-            for col in ["Open", "High", "Low", "Close"]:
-                df[col] = df[col].astype(float)
-            if len(df) >= 55:
-                return df
-    except Exception:
-        pass
-
-    # Fallback agar BSE/NSE candle API kabhi delay kare
+# ==============================================================================
+# SMART BALANCED CONFIRM SCANNER (ZERO ANGEL RATE-LIMIT)
+# ==============================================================================
+def check_smart_signal(idx_name, meta):
     try:
         df = yf.download(meta["yf_ticker"], period="5d", interval="5m", progress=False)
-        if df is not None and not df.empty:
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
-            df = df[["Open", "High", "Low", "Close"]].dropna()
-            if len(df) >= 55:
-                return df
-    except Exception:
-        pass
-    return None
+        if df is None or df.empty:
+            return None
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        df = df[["Open", "High", "Low", "Close"]].dropna()
+    except Exception as e:
+        print(f"{idx_name} candle error:", e)
+        return None
 
-
-def check_smart_signal(smartApi, idx_name, meta):
-    df = get_candles(smartApi, meta)
-    if df is None or len(df) < 55:
+    if len(df) < 55:
         return None
 
     df = add_indicators(df.copy())
@@ -202,7 +175,7 @@ def check_smart_signal(smartApi, idx_name, meta):
     st = int(curr["supertrend"])
     macd_h = float(curr["macd_hist"]) if not pd.isna(curr["macd_hist"]) else 0.0
 
-    # Sideways filter: ADX > 16.5 zaroori
+    # Sideways filter: ADX > 16.5
     if adx <= MIN_ADX:
         return None
 
@@ -215,7 +188,7 @@ def check_smart_signal(smartApi, idx_name, meta):
     triggers = []
     score = 0
 
-    # CONFIRM BUY CALL (CE)
+    # SMART BALANCED BUY CALL (CE)
     if (ema9 > ema15) and (bull_cross or res_break) and (macd_h > 0) and (45 <= rsi <= 78):
         if (st == 1) or (price > ema50):
             side = "BUY CALL"
@@ -227,7 +200,7 @@ def check_smart_signal(smartApi, idx_name, meta):
             spot_t1 = round(price + (1.5 * atr), 1)
             score = int(min(100, 76 + (adx - 16.5) + (8 if st == 1 and price > ema50 else 0)))
 
-    # CONFIRM BUY PUT (PE)
+    # SMART BALANCED BUY PUT (PE)
     elif (ema9 < ema15) and (bear_cross or sup_break) and (macd_h < 0) and (22 <= rsi <= 55):
         if (st == -1) or (price < ema50):
             side = "BUY PUT"
@@ -258,7 +231,10 @@ def check_smart_signal(smartApi, idx_name, meta):
         "step": meta["step"],
         "lot_size": meta["lot_size"],
         "itm_steps": meta["itm_steps"],
+        "otm_start": meta["otm_start"],
+        "otm_end": meta["otm_end"],
         "opt_exch": meta["opt_exch"],
+        "candle_time": str(df.index[-1]),
     }
 
 
@@ -280,45 +256,49 @@ def fetch_option_strikes(smartApi, df_inst, sig):
     atm_strike = int(round(spot / step) * step)
     itm_strike = int(atm_strike - sig["itm_steps"] * step) if opt_type == "CE" else int(atm_strike + sig["itm_steps"] * step)
 
-    def get_ltp_for_strike(st_val):
+    def get_ltp_safe(st_val):
         m = curr_opts[curr_opts["strike_real"] == float(st_val)]
         if m.empty:
-            return f"{idx_name} {st_val} {opt_type}", None, None
+            return f"{idx_name} {st_val} {opt_type}", None
         row = m.iloc[0]
         try:
-            time.sleep(0.35)
-            ltp = float(smartApi.ltpData(exch, row["symbol"], row["token"])["data"]["ltp"])
-            return row["symbol"], row["token"], round(ltp, 1)
+            time.sleep(1.2)  # 1.2 sec gap taaki Angel One rate limit kabhi hit na ho
+            res = smartApi.ltpData(exch, row["symbol"], row["token"])
+            if res and res.get("status") and res.get("data"):
+                return row["symbol"], round(float(res["data"]["ltp"]), 1)
         except Exception:
-            return row["symbol"], row["token"], None
+            pass
+        return row["symbol"], None
 
-    itm_sym, _, itm_ltp = get_ltp_for_strike(itm_strike)
-    atm_sym, _, atm_ltp = get_ltp_for_strike(atm_strike)
+    itm_sym, itm_ltp = get_ltp_safe(itm_strike)
+    atm_sym, atm_ltp = get_ltp_safe(atm_strike)
 
-    # ₹6 se ₹10 Low-Premium OTM Strike Scanner (1 se 16 steps OTM scan)
-    otm_strikes = [atm_strike + (i * step) for i in range(1, 17)] if opt_type == "CE" else [atm_strike - (i * step) for i in range(1, 17)]
+    # ₹6 se ₹10 Low-Premium OTM Strike Scanner (sirf 5 target strikes check karega)
+    r_start, r_end = sig["otm_start"], sig["otm_end"]
+    otm_strikes = [atm_strike + (i * step) for i in range(r_start, r_end + 1)] if opt_type == "CE" else [atm_strike - (i * step) for i in range(r_start, r_end + 1)]
+
     low_pick = None
     fallback_pick = None
 
     for st_val in otm_strikes:
-        sym, tok, ltp = get_ltp_for_strike(st_val)
+        sym, ltp = get_ltp_safe(st_val)
         if ltp is None:
             continue
         if ltp <= 1.5:
             break
         if 5.5 <= ltp <= 10.5:
-            low_pick = {"symbol": sym, "token": tok, "ltp": ltp}
+            low_pick = {"symbol": sym, "ltp": ltp}
             if 6.0 <= ltp <= 8.5:
                 break
         elif 10.5 < ltp <= 18.0:
-            fallback_pick = {"symbol": sym, "token": tok, "ltp": ltp}
+            fallback_pick = {"symbol": sym, "ltp": ltp}
 
     if not low_pick:
         if fallback_pick:
             low_pick = fallback_pick
         else:
-            default_otm = int(atm_strike + 6 * step) if opt_type == "CE" else int(atm_strike - 6 * step)
-            low_pick = {"symbol": f"{idx_name} {default_otm} {opt_type}", "token": None, "ltp": 7.0}
+            mid_otm = int(atm_strike + 6 * step) if opt_type == "CE" else int(atm_strike - 6 * step)
+            low_pick = {"symbol": f"{idx_name} {mid_otm} {opt_type}", "ltp": 7.0}
 
     return {
         "expiry": nearest_expiry.strftime("%d-%b-%Y") if pd.notna(nearest_expiry) else "Weekly",
@@ -348,10 +328,9 @@ def main():
     ).json()
     df_inst = pd.DataFrame(instruments)
 
-    telegram_bhejo("🟢 <b>JS Algo Pro Bot Chalu!</b> (9:15 AM – 3:30 PM | ITM + ATM + Live ₹6–₹10 OTM)")
+    telegram_bhejo("🟢 <b>JS Algo Full Signal Bot Chalu!</b> (9:15 AM – 3:30 PM | ITM + ATM + ₹6–₹10 OTM)")
 
-    cooldowns = {}
-    active_trade = None
+    last_sent_key = {}
 
     while True:
         abhi = now_ist()
@@ -360,50 +339,25 @@ def main():
             break
 
         try:
-            # 1. Chal rahe ₹6–₹10 trade ka live SL/Target track karein
-            if active_trade and active_trade.get("token"):
-                try:
-                    curr_ltp = round(float(smartApi.ltpData(active_trade["exch"], active_trade["symbol"], active_trade["token"])["data"]["ltp"]), 1)
-                    entry = active_trade["entry"]
-                    if curr_ltp >= active_trade["t3"]:
-                        telegram_bhejo(f"🏆 <b>TARGET 3 (JACKPOT) HIT! | {active_trade['symbol']}</b>\nEntry: ₹{entry} ➡️ Exit: <b>₹{curr_ltp}</b> 🔥")
-                        active_trade = None
-                    elif curr_ltp >= active_trade["t2"] and not active_trade.get("t2_done"):
-                        active_trade["t2_done"] = True
-                        active_trade["sl"] = active_trade["t1"]
-                        telegram_bhejo(f"🚀 <b>TARGET 2 HIT! | {active_trade['symbol']}</b>\nCurrent: <b>₹{curr_ltp}</b> | Trailing SL ab <b>₹{active_trade['sl']}</b> par lock!")
-                    elif curr_ltp >= active_trade["t1"] and not active_trade.get("t1_done"):
-                        active_trade["t1_done"] = True
-                        active_trade["sl"] = entry
-                        telegram_bhejo(f"🎯 <b>TARGET 1 HIT! | {active_trade['symbol']}</b>\nCurrent: <b>₹{curr_ltp}</b> | 50% book karein & SL <b>Entry (₹{entry})</b> par lagayein!")
-                    elif curr_ltp <= active_trade["sl"]:
-                        telegram_bhejo(f"🛑 <b>SL HIT | {active_trade['symbol']}</b>\nEntry: ₹{entry} ➡️ Exit: <b>₹{curr_ltp}</b>")
-                        active_trade = None
-                except Exception:
-                    pass
-
-            # 2. NIFTY, BANKNIFTY aur SENSEX scan karein
-            now_ts = time.time()
             for idx_name, meta in INDICES.items():
-                if (now_ts - cooldowns.get(idx_name, 0)) < COOLDOWN_SEC:
-                    continue
-
-                sig = check_smart_signal(smartApi, idx_name, meta)
+                sig = check_smart_signal(idx_name, meta)
                 if not sig:
                     continue
 
-                cooldowns[idx_name] = now_ts
+                sig_key = f"{sig['signal']}_{sig['candle_time']}"
+                if last_sent_key.get(idx_name) == sig_key:
+                    continue
+
+                last_sent_key[idx_name] = sig_key
                 strikes = fetch_option_strikes(smartApi, df_inst, sig)
                 lot = sig["lot_size"]
 
-                # ITM & ATM text
                 itm_ltp = strikes["itm"]["ltp"]
                 itm_line = f"Buy: ₹{itm_ltp} | SL: ₹{round(itm_ltp*0.88, 1)} | Tgt: ₹{round(itm_ltp*1.25, 1)}" if itm_ltp else "Live Option"
 
                 atm_ltp = strikes["atm"]["ltp"]
                 atm_line = f"Buy: ₹{atm_ltp} | SL: ₹{round(atm_ltp*0.85, 1)} | Tgt: ₹{round(atm_ltp*1.30, 1)}" if atm_ltp else "Live Option"
 
-                # ₹6–₹10 Low-Premium OTM Levels
                 low_entry = strikes["low"]["ltp"]
                 low_sl = round(max(1.5, low_entry - 2.5), 1)
                 low_t1 = round(low_entry + 4.0, 1)
@@ -414,20 +368,6 @@ def main():
                 risk_1lot = int(round((low_entry - low_sl) * lot, 0))
                 t1_prof = int(round((low_t1 - low_entry) * lot, 0))
                 t2_prof = int(round((low_t2 - low_entry) * lot, 0))
-
-                if strikes["low"]["token"] and active_trade is None:
-                    active_trade = {
-                        "symbol": strikes["low"]["symbol"],
-                        "token": strikes["low"]["token"],
-                        "exch": sig["opt_exch"],
-                        "entry": low_entry,
-                        "sl": low_sl,
-                        "t1": low_t1,
-                        "t2": low_t2,
-                        "t3": low_t3,
-                        "t1_done": False,
-                        "t2_done": False,
-                    }
 
                 msg = (
                     f"🔥 <b>JS CONFIRM OPTION SIGNAL — {idx_name} ({sig['signal']})</b>\n"
@@ -461,7 +401,7 @@ def main():
             print(f"⚠️ Loop Error: {e}")
             time.sleep(5)
 
-        time.sleep(30)
+        time.sleep(45)
 
 
 if __name__ == "__main__":
