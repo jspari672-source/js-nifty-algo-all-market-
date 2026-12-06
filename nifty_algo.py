@@ -19,7 +19,7 @@ from SmartApi import SmartConnect
 # Angel One SmartApi Credentials
 API_KEY = os.getenv("ANGEL_API_KEY", "PWteqQyK").strip()
 CLIENT_ID = os.getenv("ANGEL_CLIENT_ID", "J53344693").strip()
-PASSWORD = os.getenv("ANGEL_PASSWORD", "1992").strip()
+PASSWORD = os.getenv("ANGEL_PASSWORD", "50750").strip()
 TOTP_SECRET = os.getenv("ANGEL_TOTP_SECRET", "ZU4PXBTL546UV3AKOJSOK2PPTY").strip()
 
 # Telegram Credentials
