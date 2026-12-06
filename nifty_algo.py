@@ -12,19 +12,18 @@ from SmartApi import SmartConnect
 # ========================================================
 # JS ALGO PRO SMC NIFTY 50 OPTIONS BOT (ZERO LATE ENTRY EDITION)
 # Timeframe: 3-Min Sniper + Live Spot LTP | Pre-Cached ₹5-₹12 Strikes
-# Setups: Liquidity Sweep | Engulfing OB | FVG Retest | Fibo 61.8% |
-#         EMA 9/15 Cross/Bounce | SR(10) Breakout | Supertrend & EMA 50
+# Schedule: Monday-Friday 09:15 AM to 03:30 PM IST (Auto ON/OFF)
 # ========================================================
 
-# Angel One SmartApi Credentials
-API_KEY = os.getenv("ANGEL_API_KEY", "PWteqQyK").strip()
-CLIENT_ID = os.getenv("ANGEL_CLIENT_ID", "J53344693").strip()
-PASSWORD = os.getenv("ANGEL_PASSWORD", "50750").strip()
-TOTP_SECRET = os.getenv("ANGEL_TOTP_SECRET", "ZU4PXBTL546UV3AKOJSOK2PPTY").strip()
+# Angel One SmartApi Credentials (Loaded safely from GitHub Secrets)
+API_KEY = os.getenv("ANGEL_API_KEY", "").strip()
+CLIENT_ID = os.getenv("ANGEL_CLIENT_ID", "").strip()
+PASSWORD = os.getenv("ANGEL_PASSWORD", "").strip()       # 4-Digit MPIN
+TOTP_SECRET = os.getenv("ANGEL_TOTP_SECRET", "").strip()
 
-# Telegram Credentials
-BOT_TOKEN = os.getenv("TELEGRAM_TOKEN", "9274842150:AAG16_g8uks1ute_sEfT5I3G91P_0V5YZ-A").strip()
-CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "8614440597").strip()
+# Telegram Credentials (Loaded safely from GitHub Secrets)
+BOT_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
 # Low Premium Strike Range (₹5 se ₹12.5 — e.g. ₹6, ₹8, ₹10)
 MIN_PREMIUM = 5.0
@@ -32,7 +31,7 @@ MAX_PREMIUM = 12.5
 ANTI_HUNT_SL_POINTS = 2.5
 
 IST = timezone(timedelta(hours=5, minutes=30))
-SCAN_INTERVAL_SEC = 20          # Har 20 second mein fast scan (zero late entry)
+SCAN_INTERVAL_SEC = 20          # Har 20 second mein fast scan
 STRIKE_CACHE_REFRESH_SEC = 120  # Har 2 min mein ₹6/₹8/₹10 strikes pre-load rahenge
 SIGNAL_COOLDOWN_MIN = 15        # Ek hi side mein 15 min tak duplicate spam nahi
 
@@ -48,6 +47,13 @@ logging.basicConfig(
 
 def now_ist():
     return datetime.now(IST)
+
+
+def is_market_hours(abhi):
+    if abhi.weekday() >= 5:  # Saturday & Sunday closed
+        return False
+    mins = abhi.hour * 60 + abhi.minute
+    return (9 * 60 + 15) <= mins <= (15 * 60 + 30)
 
 
 def send_telegram(message):
@@ -70,6 +76,11 @@ def send_telegram(message):
 # ========================================================
 
 def login_angel_one():
+    if not all([API_KEY, CLIENT_ID, PASSWORD, TOTP_SECRET]):
+        raise RuntimeError("Missing GitHub Secrets! Check ANGEL_API_KEY, ANGEL_CLIENT_ID, ANGEL_PASSWORD, ANGEL_TOTP_SECRET.")
+    if len(PASSWORD) != 4 or not PASSWORD.isdigit():
+        raise RuntimeError("ANGEL_PASSWORD mein apna exact 4-digit Angel One MPIN daalein!")
+
     smart_api = SmartConnect(api_key=API_KEY)
     totp = pyotp.TOTP(TOTP_SECRET).now()
     data = smart_api.generateSession(CLIENT_ID, PASSWORD, totp)
@@ -135,29 +146,24 @@ def compute_supertrend(df, period=10, multiplier=3.0):
 def add_indicators(df):
     c = df["close"]
 
-    # EMA 9, EMA 15 & EMA 50
     df["ema9"] = c.ewm(span=9, adjust=False).mean()
     df["ema15"] = c.ewm(span=15, adjust=False).mean()
     df["ema50"] = c.ewm(span=50, adjust=False).mean()
 
-    # SR Channel (10-candle Resistance & Support Breakout / Liquidity Pool)
     df["res_channel"] = df["high"].rolling(10).max().shift(1)
     df["sup_channel"] = df["low"].rolling(10).min().shift(1)
 
-    # MACD Momentum (12, 26, 9)
     ema12 = c.ewm(span=12, adjust=False).mean()
     ema26 = c.ewm(span=26, adjust=False).mean()
     df["macd"] = ema12 - ema26
     df["macd_sig"] = df["macd"].ewm(span=9, adjust=False).mean()
 
-    # RSI 14
     delta = c.diff()
     gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
     rs = gain / loss.replace(0, np.nan)
     df["rsi"] = 100 - (100 / (1 + rs))
 
-    # ATR 14
     prev_c = c.shift(1)
     tr = pd.concat([
         df["high"] - df["low"],
@@ -166,10 +172,8 @@ def add_indicators(df):
     ], axis=1).max(axis=1)
     df["atr"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
 
-    # Fixed Supertrend (10, 3)
     df = compute_supertrend(df, period=10, multiplier=3.0)
 
-    # ADX 14
     up = df["high"].diff()
     dn = -df["low"].diff()
     pdm = pd.Series(np.where((up > dn) & (up > 0), up, 0.0), index=df.index)
@@ -360,10 +364,6 @@ def scan_best_strike(smart_api, current_opts, nifty_ltp, opt_type):
 
 
 def get_instant_option_quote(smart_api, cached_strike, current_opts, nifty_ltp, opt_type):
-    """
-    Pehle se cached strike ka sirf 1 live LTP call karke 0.3 second mein
-    exact current price nikalta hai — bilkul late entry nahi hoti!
-    """
     if cached_strike:
         try:
             res = smart_api.ltpData("NFO", cached_strike["symbol"], cached_strike["token"])
@@ -404,7 +404,6 @@ def analyze_nifty_early_smc(smart_api):
     if len(df) < 60:
         return None
 
-    # Closed 3-minute candles par indicators + live candle par early trigger check
     df_closed = df.iloc[:-1].reset_index(drop=True)
     df_closed = add_indicators(df_closed)
 
@@ -416,15 +415,13 @@ def analyze_nifty_early_smc(smart_api):
     if any(pd.isna(c[k]) for k in req):
         return None
 
-    # 1. STRICT ANTI-LATE / ANTI-FOMO FILTER (Bhaag chuki candle reject hogi)
     c_range = c["high"] - c["low"]
     c_body = abs(c["close"] - c["open"])
     if c_range <= 0 or (c_body / c_range) < 0.32:
         return None
     if c_body > (1.8 * c["atr"]):
-        return None  # Move pehle hi zyada bhaag chuka hai -> skip late entry!
+        return None
 
-    # 2. Classic Setups: EMA 9/15 Cross/Bounce & SR Channel (10) Breakout
     ema_cross_long = ema_9_15_crossed(df_closed, "LONG", lookback=4) and (c["ema9"] > c["ema15"])
     ema_cross_short = ema_9_15_crossed(df_closed, "SHORT", lookback=4) and (c["ema9"] < c["ema15"])
 
@@ -434,7 +431,6 @@ def analyze_nifty_early_smc(smart_api):
     ema_push_long = (c["ema9"] > c["ema15"]) and (c["close"] > c["ema9"]) and (p["close"] <= p["ema9"])
     ema_push_short = (c["ema9"] < c["ema15"]) and (c["close"] < c["ema9"]) and (p["close"] >= p["ema9"])
 
-    # 3. Pro SMC Setups: Liquidity Sweep + Engulfing + FVG Retest + Fibo 61.8%
     bull_sweep, bear_sweep = detect_liquidity_sweep(df_closed)
     bull_engulf, bear_engulf = detect_engulfing(df_closed)
     bull_fvg, bear_fvg = detect_fvg_retest(df_closed)
@@ -446,7 +442,6 @@ def analyze_nifty_early_smc(smart_api):
     trigger_long = ema_cross_long or sr_break_long or ema_push_long or smc_long
     trigger_short = ema_cross_short or sr_break_short or ema_push_short or smc_short
 
-    # 4. Trend, Momentum & Live Price Continuation Check (Abhi bhi direction valid ho)
     macd_long = (c["macd"] > c["macd_sig"]) or bull_sweep or bull_engulf
     macd_short = (c["macd"] < c["macd_sig"]) or bear_sweep or bear_engulf
 
@@ -456,7 +451,6 @@ def analyze_nifty_early_smc(smart_api):
     if c["adx"] <= 16.5 and not (bull_sweep or bear_sweep or bull_engulf or bear_engulf):
         return None
 
-    # Live candle ne reverse nahi kiya hona chahiye
     live_ok_long = live_c["close"] >= (c["close"] - 0.35 * c["atr"])
     live_ok_short = live_c["close"] <= (c["close"] + 0.35 * c["atr"])
 
@@ -549,14 +543,14 @@ def calculate_option_targets(entry_ltp, adx, accuracy):
     sl_price = max(round(entry_ltp - ANTI_HUNT_SL_POINTS, 2), 1.0)
 
     if adx >= 22 or accuracy >= 9.0:
-        pts_1 = 4.0   # e.g. ₹6.0 -> ₹10.0 (+4 pts)
-        pts_2 = 6.5   # e.g. ₹6.0 -> ₹12.5 (+6.5 pts)
-        pts_3 = 9.0   # e.g. ₹6.0 -> ₹15.0 (+9 pts)
+        pts_1 = 4.0
+        pts_2 = 6.5
+        pts_3 = 9.0
         expected_move = "+8 se +10 Points (Strong SMC Rally)"
     else:
-        pts_1 = 3.0   # e.g. ₹6.0 -> ₹9.0 (+3 pts)
-        pts_2 = 5.0   # e.g. ₹6.0 -> ₹11.0 (+5 pts)
-        pts_3 = 7.5   # e.g. ₹6.0 -> ₹13.5 (+7.5 pts)
+        pts_1 = 3.0
+        pts_2 = 5.0
+        pts_3 = 7.5
         expected_move = "+6 se +8 Points (Fast Scalp Move)"
 
     t1 = round(entry_ltp + pts_1, 2)
@@ -567,17 +561,27 @@ def calculate_option_targets(entry_ltp, adx, accuracy):
 
 
 # ========================================================
-# MAIN BOT LOOP (ZERO DELAY)
+# MAIN BOT LOOP (09:15 AM TO 03:30 PM IST AUTO ON/OFF)
 # ========================================================
 
 def run_bot():
+    abhi = now_ist()
+    if abhi.weekday() >= 5 or abhi.hour > 15 or (abhi.hour == 15 and abhi.minute >= 30):
+        logging.info("🛑 Market closed (09:15 AM - 03:30 PM Mon-Fri). Bot exiting cleanly.")
+        return
+
+    # Agar 9:15 AM se thoda pehle start hua toh exact 9:15 AM tak wait karega
+    while now_ist().hour < 9 or (now_ist().hour == 9 and now_ist().minute < 15):
+        logging.info("⏳ Market 09:15 AM IST par khulega, wait kar rahe hain...")
+        time.sleep(15)
+
     smart_api = login_angel_one()
     current_opts, expiry_str = load_nifty_options_master()
 
     send_telegram(
         f"🚀 <b>JS ALGO PRO SMC (ZERO LATE ENTRY) LIVE!</b>\n"
         f"📅 Expiry: <b>{expiry_str}</b> | Strikes: <b>₹5 - ₹12.5 (Pre-Cached)</b>\n"
-        f"⚡ Mode: <i>3-Min Early Sniper + SMC Sweep/OB/FVG/Fibo + EMA 9/15</i>"
+        f"⏰ Active Window: <b>09:15 AM – 03:30 PM IST</b>"
     )
 
     cached_ce = None
@@ -589,22 +593,15 @@ def run_bot():
     while True:
         abhi = now_ist()
 
-        # Market Close Check (3:25 PM IST)
-        if abhi.hour > 15 or (abhi.hour == 15 and abhi.minute >= 25):
-            send_telegram("🛑 <b>03:25 PM IST:</b> Market band ho gaya hai. JS Algo Pro aaj ke liye off!")
+        # Market Close Check (Exact 03:30 PM IST)
+        if abhi.hour > 15 or (abhi.hour == 15 and abhi.minute >= 30):
+            send_telegram("🛑 <b>03:30 PM IST:</b> Market band ho gaya hai. JS Algo Pro aaj ke liye OFF!")
             break
-
-        # Pre-Market Wait (9:15 AM IST se pehle)
-        if abhi.hour < 9 or (abhi.hour == 9 and abhi.minute < 15):
-            logging.info("⏳ Market 09:15 AM IST par khulega, wait kar rahe hain...")
-            time.sleep(20)
-            continue
 
         try:
             now_ts = time.time()
             nifty_ltp = smart_api.ltpData("NSE", "Nifty 50", "99926000")["data"]["ltp"]
 
-            # Har 2 minute mein CE aur PE ke ₹6/₹8/₹10 strikes pehle se ready rakhna
             if (now_ts - last_cache_ts) >= STRIKE_CACHE_REFRESH_SEC or not cached_ce or not cached_pe:
                 cached_ce = scan_best_strike(smart_api, current_opts, nifty_ltp, "CE")
                 cached_pe = scan_best_strike(smart_api, current_opts, nifty_ltp, "PE")
