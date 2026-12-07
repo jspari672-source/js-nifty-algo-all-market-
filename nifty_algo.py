@@ -8,13 +8,6 @@ import requests
 import pyotp
 from SmartApi import SmartConnect
 
-# ========================================================
-# JS ALGO PRO SMC NIFTY 50 OPTIONS BOT (A-TO-Z ADVANCE PRO)
-# Low Premium Range: Rs 5.5 se Rs 20.5 (6, 8, 10, 11, 13, 15, 20)
-# Setups: Liquidity Sweep | Engulfing OB | FVG Retest | Fibo 61.8% |
-#         SR(10) Breakout | EMA 9/15 Cross + MACD + Supertrend + EMA 50
-# ========================================================
-
 API_KEY = (os.getenv("ANGEL_API_KEY") or "PWteqQyK").strip()
 CLIENT_ID = (os.getenv("ANGEL_CLIENT_ID") or "J53344693").strip()
 PASSWORD = (os.getenv("ANGEL_PASSWORD") or "50750").strip()
@@ -23,7 +16,6 @@ TOTP_SECRET = (os.getenv("ANGEL_TOTP_SECRET") or "ZU4PXBTL546UV3AKOJSOK2PPTY").s
 BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9274842150:AAG16_g8uks1ute_sEfT5I3G91P_0V5YZ-A").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 
-# Low Premium Target Zone: Rs 6, 8, 10, 11, 13, 15, 20
 MIN_PREMIUM = 5.5
 MAX_PREMIUM = 20.5
 IDEAL_PREMIUM = 11.5
@@ -31,7 +23,7 @@ ANTI_HUNT_SL_POINTS = 3.0
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SCAN_INTERVAL_SEC = 20
-MAX_SESSION_SEC = 320  # 5 min 20 sec clean loop per GitHub cron trigger
+MAX_SESSION_SEC = 320
 
 logging.basicConfig(
     level=logging.INFO,
@@ -95,10 +87,6 @@ def load_nifty_options_master():
     return current_opts, nearest_expiry.strftime("%d-%b-%Y")
 
 
-# ========================================================
-# INDICATORS: EMA 9/15/50 + SR(10) + MACD + SUPERTREND + ADX
-# ========================================================
-
 def compute_supertrend(df, period=10, multiplier=3.0):
     hl2 = (df["high"] + df["low"]) / 2.0
     atr = df["atr"]
@@ -131,7 +119,6 @@ def compute_supertrend(df, period=10, multiplier=3.0):
 
 def add_indicators(df):
     c = df["close"]
-
     df["ema9"] = c.ewm(span=9, adjust=False).mean()
     df["ema15"] = c.ewm(span=15, adjust=False).mean()
     df["ema50"] = c.ewm(span=50, adjust=False).mean()
@@ -170,13 +157,8 @@ def add_indicators(df):
     mdi = 100 * mdm.ewm(alpha=1 / 14, adjust=False).mean() / df["atr"].replace(0, np.nan)
     dx = 100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, np.nan)
     df["adx"] = dx.ewm(alpha=1 / 14, adjust=False).mean()
-
     return df
 
-
-# ========================================================
-# PRO SMC DETECTORS: SWEEP + ENGULFING + FVG + FIBONACCI 61.8%
-# ========================================================
 
 def ema_9_15_crossed(df, direction="LONG", lookback=4):
     for i in range(1, lookback + 1):
@@ -285,13 +267,8 @@ def detect_fibo_golden_pocket(df):
         and c["close"] < c["open"]
         and c["close"] <= c["ema15"]
     )
-
     return bull_fibo, bear_fibo
 
-
-# ========================================================
-# LOW PREMIUM STRIKE FINDER (Rs 6, 8, 10, 11, 13, 15, 20)
-# ========================================================
 
 def scan_best_strike(smart_api, current_opts, nifty_ltp, opt_type):
     atm_strike = round(nifty_ltp / 50) * 50
@@ -357,10 +334,6 @@ def get_instant_option_quote(smart_api, cached_strike, current_opts, nifty_ltp, 
             pass
     return scan_best_strike(smart_api, current_opts, nifty_ltp, opt_type)
 
-
-# ========================================================
-# 3-MINUTE EARLY SNIPER A-TO-Z SMC ANALYZER
-# ========================================================
 
 def analyze_nifty_early_smc(smart_api):
     abhi = now_ist()
@@ -512,9 +485,7 @@ def analyze_nifty_early_smc(smart_api):
         "setup_text": " + ".join(setups[:3]),
         "nifty_spot": round(float(live_c["close"]), 2),
         "adx": round(float(c["adx"]), 1),
-        "rsi": round(float(c["rsi"]), 1),
-        "liq_high": round(float(c["liq_high"]), 1),
-        "liq_low": round(float(c["liq_low"]), 1)
+        "rsi": round(float(c["rsi"]), 1)
     }
 
 
@@ -533,10 +504,48 @@ def calculate_option_targets(entry_ltp, adx, accuracy):
     return sl_price, t1, pts_1, t2, pts_2, t3, pts_3
 
 
+def build_alert_message(sig, quote, expiry_str, abhi):
+    opt_type = sig["opt_type"]
+    entry = quote["ltp"]
+    sl_p, t1, p1, t2, p2, t3, p3 = calculate_option_targets(
+        entry, sig["adx"], sig["accuracy"]
+    )
+    icon = "🟢" if opt_type == "CE" else "🔴"
+    direction = sig["direction"]
+    acc = sig["accuracy"]
+    spot = sig["nifty_spot"]
+    adx = sig["adx"]
+    rsi = sig["rsi"]
+    sym = quote["symbol"]
+    setup = sig["setup_text"]
+    t_str = abhi.strftime("%d-%b-%Y %I:%M:%S %p IST")
+
+    lines = [
+        f"{icon} <b>JS ALGO PRO SMC ({acc}/10)</b>",
+        "",
+        f"📊 <b>NIFTY:</b> {direction}",
+        f"📅 <b>Expiry:</b> {expiry_str}",
+        f"🎯 <b>Spot:</b> {spot} | ADX: {adx} | RSI: {rsi}",
+        "",
+        "💎 <b>LOW PREMIUM (Rs 6 - Rs 20):</b>",
+        f"   📌 <b>Strike:</b> <code>{sym}</code>",
+        f"   💰 <b>Entry:</b> <b>Rs {entry}</b>",
+        f"   ⚡ <b>T1:</b> Rs {t1} (+{p1})",
+        f"   ⚡ <b>T2:</b> Rs {t2} (+{p2})",
+        f"   ⚡ <b>T3:</b> Rs {t3} (+{p3})",
+        f"   🛡️ <b>Strict SL:</b> Rs {sl_p} (-{ANTI_HUNT_SL_POINTS} pts)",
+        "",
+        f"📐 <b>Setup:</b> {setup}",
+        "✅ <b>Confirm:</b> MACD + Supertrend + EMA 50",
+        f"⏰ <b>Time:</b> {t_str}"
+    ]
+    return "\n".join(lines)
+
+
 def run_bot():
     abhi = now_ist()
     if not is_market_hours(abhi):
-        logging.info("Market closed (09:15 AM - 03:30 PM Mon-Fri). Bot exiting cleanly.")
+        logging.info("Market closed (09:15 AM - 03:30 PM Mon-Fri).")
         return
 
     smart_api = login_angel_one()
@@ -544,7 +553,7 @@ def run_bot():
 
     ltp_res = smart_api.ltpData("NSE", "NIFTY", "99926000")
     nifty_ltp = float(ltp_res["data"]["ltp"]) if ltp_res and ltp_res.get("status") else 24000.0
-    logging.info("NIFTY Live Spot: %.2f | Pre-loading Rs 6-20 CE & PE strikes...", nifty_ltp)
+    logging.info("NIFTY Live Spot: %.2f | Loading Rs 6-20 strikes...", nifty_ltp)
 
     cached_ce = scan_best_strike(smart_api, current_opts, nifty_ltp, "CE")
     cached_pe = scan_best_strike(smart_api, current_opts, nifty_ltp, "PE")
@@ -563,12 +572,20 @@ def run_bot():
             sig_key = f"{opt_type}_{sig['setup_text']}"
             if sig_key != last_signal_key:
                 cached = cached_ce if opt_type == "CE" else cached_pe
-                quote = get_instant_option_quote(smart_api, cached, current_opts, sig["nifty_spot"], opt_type)
+                quote = get_instant_option_quote(
+                    smart_api, cached, current_opts, sig["nifty_spot"], opt_type
+                )
                 if quote:
-                    entry = quote["ltp"]
-                    sl_p, t1, p1, t2, p2, t3, p3 = calculate_option_targets(entry, sig["adx"], sig["accuracy"])
-                    icon = "🟢" if opt_type == "CE" else "🔴"
-                    lines = [
-                        f"{icon} <b>JS ALGO PRO SMC — CONFIRM SIGNAL ({sig['accuracy']}/10)</b>",
-                        "",
-                        f"📊 <b>NIFTY 50:</b> {sig['direction']} 
+                    msg = build_alert_message(sig, quote, expiry_str, abhi)
+                    send_telegram(msg)
+                    last_signal_key = sig_key
+        else:
+            logging.info("NIFTY Spot %.2f — Scanning 3-Min A-to-Z SMC...", nifty_ltp)
+
+        time.sleep(SCAN_INTERVAL_SEC)
+
+    logging.info("Scan cycle completed cleanly.")
+
+
+if __name__ == "__main__":
+    run_bot()
