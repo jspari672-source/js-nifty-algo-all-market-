@@ -2,7 +2,6 @@ import os
 import time
 import logging
 from datetime import datetime, timezone, timedelta
-
 import numpy as np
 import pandas as pd
 import requests
