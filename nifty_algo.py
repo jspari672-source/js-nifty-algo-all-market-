@@ -20,7 +20,7 @@ CLIENT_ID = (os.getenv("ANGEL_CLIENT_ID") or "J53344693").strip()
 PASSWORD = (os.getenv("ANGEL_PASSWORD") or "50750").strip()
 TOTP_SECRET = (os.getenv("ANGEL_TOTP_SECRET") or "ZU4PXBTL546UV3AKOJSOK2PPTY").strip()
 
-BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9107159543:AAF5grjOlD0Jp7F_T9Vo05R2Ji7Jt75BXas").strip()
+BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9274842150:AAG16_g8uks1ute_sEfT5I3G91P_0V5YZ-A").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 
 # Low Premium Target Zone: Rs 6, 8, 10, 11, 13, 15, 20
