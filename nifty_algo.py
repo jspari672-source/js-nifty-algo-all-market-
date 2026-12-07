@@ -22,8 +22,8 @@ IDEAL_PREMIUM = 11.5
 ANTI_HUNT_SL_POINTS = 3.0
 
 IST = timezone(timedelta(hours=5, minutes=30))
-SCAN_INTERVAL_SEC = 20
-MAX_SESSION_SEC = 320
+SCAN_INTERVAL_SEC = 25
+MAX_SESSION_SEC = 310
 
 logging.basicConfig(
     level=logging.INFO,
@@ -59,6 +59,8 @@ def send_telegram(message):
 
 
 def login_angel_one():
+    if not PASSWORD:
+        raise RuntimeError("ANGEL_PASSWORD secret missing!")
     smart_api = SmartConnect(api_key=API_KEY)
     totp = pyotp.TOTP(TOTP_SECRET).now()
     data = smart_api.generateSession(CLIENT_ID, PASSWORD, totp)
@@ -270,49 +272,59 @@ def detect_fibo_golden_pocket(df):
     return bull_fibo, bear_fibo
 
 
+def safe_ltp_fetch(smart_api, exchange, sym, tok):
+    for attempt in range(2):
+        try:
+            time.sleep(0.65)
+            res = smart_api.ltpData(exchange, sym, tok)
+            if res and res.get("status") and res.get("data"):
+                return float(res["data"]["ltp"])
+        except Exception as e:
+            if "exceeding access rate" in str(e).lower():
+                time.sleep(2.0)
+            else:
+                break
+    return None
+
+
 def scan_best_strike(smart_api, current_opts, nifty_ltp, opt_type):
     atm_strike = round(nifty_ltp / 50) * 50
     sub = current_opts[current_opts["symbol"].str.endswith(opt_type)].copy()
     if sub.empty:
         return None
 
+    # Start from 250 pts OTM so we reach Rs 6-20 zone in 2-4 API calls only
     if opt_type == "CE":
         candidates = sub[
-            (sub["strike_num"] >= atm_strike - 50) & (sub["strike_num"] <= atm_strike + 1500)
+            (sub["strike_num"] >= atm_strike + 200) & (sub["strike_num"] <= atm_strike + 1400)
         ].sort_values("strike_num", ascending=True)
     else:
         candidates = sub[
-            (sub["strike_num"] <= atm_strike + 50) & (sub["strike_num"] >= atm_strike - 1500)
+            (sub["strike_num"] <= atm_strike - 200) & (sub["strike_num"] >= atm_strike - 1400)
         ].sort_values("strike_num", ascending=False)
 
     matched_strikes = []
 
-    for _, row in candidates.iterrows():
+    for _, row in candidates.head(10).iterrows():
         sym = row["symbol"]
         tok = row["token"]
         strike_val = int(row["strike_num"])
-        try:
-            time.sleep(0.18)
-            res = smart_api.ltpData("NFO", sym, tok)
-            if not res or not res.get("status"):
-                continue
-            ltp = float(res["data"]["ltp"])
-            if MIN_PREMIUM <= ltp <= MAX_PREMIUM:
-                matched_strikes.append({
-                    "symbol": sym,
-                    "token": tok,
-                    "strike": strike_val,
-                    "ltp": round(ltp, 2),
-                    "diff": abs(ltp - IDEAL_PREMIUM)
-                })
-                if len(matched_strikes) >= 4:
-                    break
-            elif opt_type == "CE" and ltp < MIN_PREMIUM and strike_val > atm_strike:
-                break
-            elif opt_type == "PE" and ltp < MIN_PREMIUM and strike_val < atm_strike:
-                break
-        except Exception:
+        ltp = safe_ltp_fetch(smart_api, "NFO", sym, tok)
+        if ltp is None:
             continue
+
+        if MIN_PREMIUM <= ltp <= MAX_PREMIUM:
+            matched_strikes.append({
+                "symbol": sym,
+                "token": tok,
+                "strike": strike_val,
+                "ltp": round(ltp, 2),
+                "diff": abs(ltp - IDEAL_PREMIUM)
+            })
+            if len(matched_strikes) >= 2:
+                break
+        elif ltp < MIN_PREMIUM:
+            break
 
     if not matched_strikes:
         return None
@@ -323,15 +335,12 @@ def scan_best_strike(smart_api, current_opts, nifty_ltp, opt_type):
 
 def get_instant_option_quote(smart_api, cached_strike, current_opts, nifty_ltp, opt_type):
     if cached_strike:
-        try:
-            res = smart_api.ltpData("NFO", cached_strike["symbol"], cached_strike["token"])
-            if res and res.get("status"):
-                live_ltp = round(float(res["data"]["ltp"]), 2)
-                if MIN_PREMIUM <= live_ltp <= (MAX_PREMIUM + 2.0):
-                    cached_strike["ltp"] = live_ltp
-                    return cached_strike
-        except Exception:
-            pass
+        live_ltp = safe_ltp_fetch(
+            smart_api, "NFO", cached_strike["symbol"], cached_strike["token"]
+        )
+        if live_ltp and MIN_PREMIUM <= live_ltp <= (MAX_PREMIUM + 2.0):
+            cached_strike["ltp"] = round(live_ltp, 2)
+            return cached_strike
     return scan_best_strike(smart_api, current_opts, nifty_ltp, opt_type)
 
 
@@ -340,25 +349,30 @@ def analyze_nifty_early_smc(smart_api):
     to_date = abhi.strftime("%Y-%m-%d %H:%M")
     from_date = (abhi - timedelta(days=3)).strftime("%Y-%m-%d 09:15")
 
-    res = smart_api.getCandleData({
-        "exchange": "NSE",
-        "symboltoken": "99926000",
-        "interval": "THREE_MINUTE",
-        "fromdate": from_date,
-        "todate": to_date
-    })
+    try:
+        res = smart_api.getCandleData({
+            "exchange": "NSE",
+            "symboltoken": "99926000",
+            "interval": "THREE_MINUTE",
+            "fromdate": from_date,
+            "todate": to_date
+        })
+    except Exception as e:
+        logging.warning("Candle API rate wait: %s", e)
+        time.sleep(2.0)
+        return None, None
 
     if not res or not res.get("status") or not res.get("data"):
-        logging.warning("Candle data fetch empty.")
-        return None
+        return None, None
 
     df = pd.DataFrame(res["data"], columns=["Time", "open", "high", "low", "close", "volume"])
     for col in ["open", "high", "low", "close", "volume"]:
         df[col] = df[col].astype(float)
 
     if len(df) < 60:
-        return None
+        return None, None
 
+    live_spot = round(float(df.iloc[-1]["close"]), 2)
     df_closed = df.iloc[:-1].reset_index(drop=True)
     df_closed = add_indicators(df_closed)
 
@@ -368,14 +382,14 @@ def analyze_nifty_early_smc(smart_api):
 
     req = ["ema9", "ema15", "ema50", "res_channel", "sup_channel", "macd", "macd_sig", "supertrend_dir", "rsi", "atr", "adx"]
     if any(pd.isna(c[k]) for k in req):
-        return None
+        return None, live_spot
 
     c_range = c["high"] - c["low"]
     c_body = abs(c["close"] - c["open"])
     if c_range <= 0 or (c_body / c_range) < 0.30:
-        return None
+        return None, live_spot
     if c_body > (2.0 * c["atr"]):
-        return None
+        return None, live_spot
 
     ema_cross_long = ema_9_15_crossed(df_closed, "LONG", lookback=4) and (c["ema9"] > c["ema15"])
     ema_cross_short = ema_9_15_crossed(df_closed, "SHORT", lookback=4) and (c["ema9"] < c["ema15"])
@@ -404,7 +418,7 @@ def analyze_nifty_early_smc(smart_api):
     trend_short = (c["supertrend_dir"] == -1) or (c["close"] < c["ema50"]) or bear_sweep
 
     if c["adx"] <= 16.0 and not (bull_sweep or bear_sweep or bull_engulf or bear_engulf):
-        return None
+        return None, live_spot
 
     live_ok_long = live_c["close"] >= (c["close"] - 0.35 * c["atr"])
     live_ok_short = live_c["close"] <= (c["close"] + 0.35 * c["atr"])
@@ -428,7 +442,7 @@ def analyze_nifty_early_smc(smart_api):
     )
 
     if not long_confirmed and not short_confirmed:
-        return None
+        return None, live_spot
 
     is_long = long_confirmed
     opt_type = "CE" if is_long else "PE"
@@ -483,10 +497,10 @@ def analyze_nifty_early_smc(smart_api):
         "opt_type": opt_type,
         "accuracy": accuracy,
         "setup_text": " + ".join(setups[:3]),
-        "nifty_spot": round(float(live_c["close"]), 2),
+        "nifty_spot": live_spot,
         "adx": round(float(c["adx"]), 1),
         "rsi": round(float(c["rsi"]), 1)
-    }
+    }, live_spot
 
 
 def calculate_option_targets(entry_ltp, adx, accuracy):
@@ -551,13 +565,8 @@ def run_bot():
     smart_api = login_angel_one()
     current_opts, expiry_str = load_nifty_options_master()
 
-    ltp_res = smart_api.ltpData("NSE", "NIFTY", "99926000")
-    nifty_ltp = float(ltp_res["data"]["ltp"]) if ltp_res and ltp_res.get("status") else 24000.0
-    logging.info("NIFTY Live Spot: %.2f | Loading Rs 6-20 strikes...", nifty_ltp)
-
-    cached_ce = scan_best_strike(smart_api, current_opts, nifty_ltp, "CE")
-    cached_pe = scan_best_strike(smart_api, current_opts, nifty_ltp, "PE")
-
+    cached_ce = None
+    cached_pe = None
     start_ts = time.time()
     last_signal_key = None
 
@@ -566,7 +575,7 @@ def run_bot():
         if not is_market_hours(abhi):
             break
 
-        sig = analyze_nifty_early_smc(smart_api)
+        sig, live_spot = analyze_nifty_early_smc(smart_api)
         if sig:
             opt_type = sig["opt_type"]
             sig_key = f"{opt_type}_{sig['setup_text']}"
@@ -576,11 +585,15 @@ def run_bot():
                     smart_api, cached, current_opts, sig["nifty_spot"], opt_type
                 )
                 if quote:
+                    if opt_type == "CE":
+                        cached_ce = quote
+                    else:
+                        cached_pe = quote
                     msg = build_alert_message(sig, quote, expiry_str, abhi)
                     send_telegram(msg)
                     last_signal_key = sig_key
         else:
-            logging.info("NIFTY Spot %.2f — Scanning 3-Min A-to-Z SMC...", nifty_ltp)
+            logging.info("NIFTY Spot %s — Scanning 3-Min A-to-Z SMC...", live_spot)
 
         time.sleep(SCAN_INTERVAL_SEC)
 
