@@ -16,14 +16,13 @@ TOTP_SECRET = (os.getenv("ANGEL_TOTP_SECRET") or "ZU4PXBTL546UV3AKOJSOK2PPTY").s
 BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9274842150:AAG16_g8uks1ute_sEfT5I3G91P_0V5YZ-A").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 
-MIN_PREMIUM = 5.5
-MAX_PREMIUM = 20.5
-IDEAL_PREMIUM = 11.5
-ANTI_HUNT_SL_POINTS = 3.0
+MIN_OTM_PREMIUM = 5.5
+MAX_OTM_PREMIUM = 22.0
+IDEAL_OTM_PREMIUM = 11.5
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SCAN_INTERVAL_SEC = 25
-MAX_SESSION_SEC = 310
+MAX_SESSION_SEC = 285
 
 logging.basicConfig(
     level=logging.INFO,
@@ -273,9 +272,9 @@ def detect_fibo_golden_pocket(df):
 
 
 def safe_ltp_fetch(smart_api, exchange, sym, tok):
-    for attempt in range(2):
+    for _ in range(2):
         try:
-            time.sleep(0.65)
+            time.sleep(0.55)
             res = smart_api.ltpData(exchange, sym, tok)
             if res and res.get("status") and res.get("data"):
                 return float(res["data"]["ltp"])
@@ -287,61 +286,69 @@ def safe_ltp_fetch(smart_api, exchange, sym, tok):
     return None
 
 
-def scan_best_strike(smart_api, current_opts, nifty_ltp, opt_type):
+def fetch_itm_atm_otm_quotes(smart_api, current_opts, nifty_ltp, opt_type):
+    """Ek hi direction ke liye ITM, ATM, aur OTM teeno strikes nikalta hai."""
     atm_strike = round(nifty_ltp / 50) * 50
     sub = current_opts[current_opts["symbol"].str.endswith(opt_type)].copy()
     if sub.empty:
         return None
 
-    # Start from 250 pts OTM so we reach Rs 6-20 zone in 2-4 API calls only
     if opt_type == "CE":
-        candidates = sub[
+        itm_strike = atm_strike - 150
+        otm_candidates = sub[
             (sub["strike_num"] >= atm_strike + 200) & (sub["strike_num"] <= atm_strike + 1400)
         ].sort_values("strike_num", ascending=True)
     else:
-        candidates = sub[
+        itm_strike = atm_strike + 150
+        otm_candidates = sub[
             (sub["strike_num"] <= atm_strike - 200) & (sub["strike_num"] >= atm_strike - 1400)
         ].sort_values("strike_num", ascending=False)
 
-    matched_strikes = []
+    # 1. ITM Quote
+    itm_quote = None
+    itm_row = sub[sub["strike_num"] == itm_strike]
+    if not itm_row.empty:
+        r = itm_row.iloc[0]
+        ltp = safe_ltp_fetch(smart_api, "NFO", r["symbol"], r["token"])
+        if ltp and ltp > 0:
+            itm_quote = {"symbol": r["symbol"], "strike": int(itm_strike), "ltp": round(ltp, 2)}
 
-    for _, row in candidates.head(10).iterrows():
-        sym = row["symbol"]
-        tok = row["token"]
-        strike_val = int(row["strike_num"])
-        ltp = safe_ltp_fetch(smart_api, "NFO", sym, tok)
+    # 2. ATM Quote
+    atm_quote = None
+    atm_row = sub[sub["strike_num"] == atm_strike]
+    if not atm_row.empty:
+        r = atm_row.iloc[0]
+        ltp = safe_ltp_fetch(smart_api, "NFO", r["symbol"], r["token"])
+        if ltp and ltp > 0:
+            atm_quote = {"symbol": r["symbol"], "strike": int(atm_strike), "ltp": round(ltp, 2)}
+
+    # 3. OTM Low-Premium Quote (Rs 5.5 - Rs 22)
+    matched_otm = []
+    for _, row in otm_candidates.head(8).iterrows():
+        ltp = safe_ltp_fetch(smart_api, "NFO", row["symbol"], row["token"])
         if ltp is None:
             continue
-
-        if MIN_PREMIUM <= ltp <= MAX_PREMIUM:
-            matched_strikes.append({
-                "symbol": sym,
-                "token": tok,
-                "strike": strike_val,
+        if MIN_OTM_PREMIUM <= ltp <= MAX_OTM_PREMIUM:
+            matched_otm.append({
+                "symbol": row["symbol"],
+                "strike": int(row["strike_num"]),
                 "ltp": round(ltp, 2),
-                "diff": abs(ltp - IDEAL_PREMIUM)
+                "diff": abs(ltp - IDEAL_OTM_PREMIUM)
             })
-            if len(matched_strikes) >= 2:
+            if len(matched_otm) >= 2:
                 break
-        elif ltp < MIN_PREMIUM:
+        elif ltp < MIN_OTM_PREMIUM:
             break
 
-    if not matched_strikes:
+    otm_quote = None
+    if matched_otm:
+        matched_otm.sort(key=lambda x: x["diff"])
+        otm_quote = matched_otm[0]
+
+    if not (itm_quote or atm_quote or otm_quote):
         return None
 
-    matched_strikes.sort(key=lambda x: x["diff"])
-    return matched_strikes[0]
-
-
-def get_instant_option_quote(smart_api, cached_strike, current_opts, nifty_ltp, opt_type):
-    if cached_strike:
-        live_ltp = safe_ltp_fetch(
-            smart_api, "NFO", cached_strike["symbol"], cached_strike["token"]
-        )
-        if live_ltp and MIN_PREMIUM <= live_ltp <= (MAX_PREMIUM + 2.0):
-            cached_strike["ltp"] = round(live_ltp, 2)
-            return cached_strike
-    return scan_best_strike(smart_api, current_opts, nifty_ltp, opt_type)
+    return {"ITM": itm_quote, "ATM": atm_quote, "OTM": otm_quote}
 
 
 def analyze_nifty_early_smc(smart_api):
@@ -445,8 +452,6 @@ def analyze_nifty_early_smc(smart_api):
         return None, live_spot
 
     is_long = long_confirmed
-    opt_type = "CE" if is_long else "PE"
-
     setups = []
     score = 8.4
     if is_long:
@@ -493,65 +498,89 @@ def analyze_nifty_early_smc(smart_api):
     accuracy = min(round(score, 1), 9.9)
 
     return {
-        "direction": "BUY CALL (CE)" if is_long else "BUY PUT (PE)",
-        "opt_type": opt_type,
+        "is_long": is_long,
+        "buy_opt": "CE" if is_long else "PE",
+        "sell_opt": "PE" if is_long else "CE",
         "accuracy": accuracy,
         "setup_text": " + ".join(setups[:3]),
         "nifty_spot": live_spot,
+        "atr": round(float(c["atr"]), 2),
         "adx": round(float(c["adx"]), 1),
         "rsi": round(float(c["rsi"]), 1)
     }, live_spot
 
 
-def calculate_option_targets(entry_ltp, adx, accuracy):
-    sl_price = max(round(entry_ltp - ANTI_HUNT_SL_POINTS, 2), 1.0)
-    if entry_ltp >= 14.0:
-        pts_1, pts_2, pts_3 = 5.0, 9.0, 14.0
-    elif adx >= 21 or accuracy >= 9.0:
-        pts_1, pts_2, pts_3 = 4.0, 7.0, 10.5
-    else:
-        pts_1, pts_2, pts_3 = 3.0, 5.5, 8.5
+def calc_delta_targets(entry, atr, delta):
+    """ATR aur Option Delta ke hisaab se T1, T2, T3 aur SL calculate karta hai."""
+    spot_move_t1 = max(atr * 1.4, 20.0)
+    spot_move_t2 = max(atr * 2.3, 35.0)
+    spot_move_t3 = max(atr * 3.5, 55.0)
+    spot_risk_sl = max(atr * 0.9, 12.0)
 
-    t1 = round(entry_ltp + pts_1, 2)
-    t2 = round(entry_ltp + pts_2, 2)
-    t3 = round(entry_ltp + pts_3, 2)
-    return sl_price, t1, pts_1, t2, pts_2, t3, pts_3
+    p1 = max(round(spot_move_t1 * delta, 1), 2.5)
+    p2 = max(round(spot_move_t2 * delta, 1), 5.0)
+    p3 = max(round(spot_move_t3 * delta, 1), 8.0)
+    sl_pts = max(round(spot_risk_sl * delta, 1), 2.5)
+
+    sl_price = max(round(entry - sl_pts, 1), 1.0)
+    return sl_price, round(entry + p1, 1), p1, round(entry + p2, 1), p2, round(entry + p3, 1), p3
 
 
-def build_alert_message(sig, quote, expiry_str, abhi):
-    opt_type = sig["opt_type"]
-    entry = quote["ltp"]
-    sl_p, t1, p1, t2, p2, t3, p3 = calculate_option_targets(
-        entry, sig["adx"], sig["accuracy"]
+def format_buy_block(label, quote, atr, delta):
+    if not quote:
+        return f"• <b>{label}:</b> Strike range ke bahar"
+    e = quote["ltp"]
+    sl_p, t1, p1, t2, p2, t3, p3 = calc_delta_targets(e, atr, delta)
+    return (
+        f"🔹 <b>{label} (Delta ~{delta}):</b> <code>{quote['symbol']}</code>\n"
+        f"   💰 Entry: <b>Rs {e}</b> | 🛡️ SL: Rs {sl_p}\n"
+        f"   🎯 T1: Rs {t1} (+{p1} pts) | T2: Rs {t2} (+{p2} pts) | T3: Rs {t3} (+{p3} pts)"
     )
-    icon = "🟢" if opt_type == "CE" else "🔴"
-    direction = sig["direction"]
-    acc = sig["accuracy"]
-    spot = sig["nifty_spot"]
-    adx = sig["adx"]
-    rsi = sig["rsi"]
-    sym = quote["symbol"]
-    setup = sig["setup_text"]
-    t_str = abhi.strftime("%d-%b-%Y %I:%M:%S %p IST")
+
+
+def format_sell_block(label, quote, atr, delta):
+    if not quote:
+        return f"• <b>{label}:</b> Strike range ke bahar"
+    e = quote["ltp"]
+    sl_pts = max(round(max(atr * 1.1, 15.0) * delta, 1), 3.0)
+    sl_p = round(e + sl_pts, 1)
+    t1 = max(round(e * 0.65, 1), 1.0)
+    t2 = max(round(e * 0.35, 1), 0.5)
+    return (
+        f"🔸 <b>{label} SELL:</b> <code>{quote['symbol']}</code>\n"
+        f"   💰 Sell Entry: <b>Rs {e}</b> | 🛡️ SL: Rs {sl_p} | 🎯 Targets: Rs {t1} -> Rs {t2}"
+    )
+
+
+def build_alert_message(sig, buy_quotes, sell_quotes, expiry_str, abhi):
+    is_long = sig["is_long"]
+    icon = "🟢" if is_long else "🔴"
+    trend_label = "BULLISH UPTREND" if is_long else "BEARISH DOWNTREND"
+    buy_title = "BUY CALL (CE)" if is_long else "BUY PUT (PE)"
+    sell_title = "SELL PUT (PE)" if is_long else "SELL CALL (CE)"
+    atr = sig["atr"]
+
+    spot_t1 = round(sig["nifty_spot"] + (1 if is_long else -1) * max(atr * 1.4, 20.0), 1)
+    spot_t2 = round(sig["nifty_spot"] + (1 if is_long else -1) * max(atr * 2.3, 35.0), 1)
 
     lines = [
-        f"{icon} <b>JS ALGO PRO SMC ({acc}/10)</b>",
-        "",
-        f"📊 <b>NIFTY:</b> {direction}",
-        f"📅 <b>Expiry:</b> {expiry_str}",
-        f"🎯 <b>Spot:</b> {spot} | ADX: {adx} | RSI: {rsi}",
-        "",
-        "💎 <b>LOW PREMIUM (Rs 6 - Rs 20):</b>",
-        f"   📌 <b>Strike:</b> <code>{sym}</code>",
-        f"   💰 <b>Entry:</b> <b>Rs {entry}</b>",
-        f"   ⚡ <b>T1:</b> Rs {t1} (+{p1})",
-        f"   ⚡ <b>T2:</b> Rs {t2} (+{p2})",
-        f"   ⚡ <b>T3:</b> Rs {t3} (+{p3})",
-        f"   🛡️ <b>Strict SL:</b> Rs {sl_p} (-{ANTI_HUNT_SL_POINTS} pts)",
-        "",
-        f"📐 <b>Setup:</b> {setup}",
-        "✅ <b>Confirm:</b> MACD + Supertrend + EMA 50",
-        f"⏰ <b>Time:</b> {t_str}"
+        f"{icon} <b>JS ALGO A-TO-Z OPTIONS ({sig['accuracy']}/10)</b>",
+        f"📊 <b>{trend_label}</b> | Spot: <b>{sig['nifty_spot']}</b>",
+        f"📈 <b>Projected Spot Move:</b> {spot_t1} -> {spot_t2} (ATR: {atr})",
+        f"📅 Expiry: {expiry_str} | ADX: {sig['adx']} | RSI: {sig['rsi']}",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"🚀 <b>1. OPTION BUY ({buy_title}) — ITM / ATM / OTM:</b>",
+        format_buy_block("ITM", buy_quotes.get("ITM"), atr, 0.65),
+        format_buy_block("ATM", buy_quotes.get("ATM"), atr, 0.50),
+        format_buy_block("OTM Low-Prem", buy_quotes.get("OTM"), atr, 0.22),
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"🛡️ <b>2. OPTION SELL ({sell_title}) — Theta Decay:</b>",
+        format_sell_block("ATM", sell_quotes.get("ATM") if sell_quotes else None, atr, 0.50),
+        format_sell_block("OTM Safe", sell_quotes.get("OTM") if sell_quotes else None, atr, 0.22),
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"📐 <b>SMC Setup:</b> {sig['setup_text']}",
+        f"⏰ {abhi.strftime('%d-%b-%Y %I:%M:%S %p IST')}",
+        "💡 <i>Delta + ATR projection hai; T1 par partial profit book karke SL cost par laayein.</i>"
     ]
     return "\n".join(lines)
 
@@ -565,8 +594,11 @@ def run_bot():
     smart_api = login_angel_one()
     current_opts, expiry_str = load_nifty_options_master()
 
-    cached_ce = None
-    cached_pe = None
+    send_telegram(
+        f"🟢 <b>JS NIFTY A-to-Z Options Bot Online!</b>\n"
+        f"Expiry: {expiry_str} | ITM + ATM + OTM (Buy & Sell) Ready."
+    )
+
     start_ts = time.time()
     last_signal_key = None
 
@@ -577,19 +609,16 @@ def run_bot():
 
         sig, live_spot = analyze_nifty_early_smc(smart_api)
         if sig:
-            opt_type = sig["opt_type"]
-            sig_key = f"{opt_type}_{sig['setup_text']}"
+            sig_key = f"{sig['buy_opt']}_{sig['setup_text']}"
             if sig_key != last_signal_key:
-                cached = cached_ce if opt_type == "CE" else cached_pe
-                quote = get_instant_option_quote(
-                    smart_api, cached, current_opts, sig["nifty_spot"], opt_type
+                buy_quotes = fetch_itm_atm_otm_quotes(
+                    smart_api, current_opts, sig["nifty_spot"], sig["buy_opt"]
                 )
-                if quote:
-                    if opt_type == "CE":
-                        cached_ce = quote
-                    else:
-                        cached_pe = quote
-                    msg = build_alert_message(sig, quote, expiry_str, abhi)
+                sell_quotes = fetch_itm_atm_otm_quotes(
+                    smart_api, current_opts, sig["nifty_spot"], sig["sell_opt"]
+                )
+                if buy_quotes:
+                    msg = build_alert_message(sig, buy_quotes, sell_quotes, expiry_str, abhi)
                     send_telegram(msg)
                     last_signal_key = sig_key
         else:
