@@ -580,7 +580,7 @@ def build_alert_message(sig, buy_quotes, sell_quotes, expiry_str, abhi):
         "━━━━━━━━━━━━━━━━━━━━",
         f"📐 <b>SMC Setup:</b> {sig['setup_text']}",
         f"⏰ {abhi.strftime('%d-%b-%Y %I:%M:%S %p IST')}",
-        "💡 <i>Delta + ATR projection hai; T1 par partial profit book karke SL cost par laayein.</i>"
+        "💡 <i>Delta + ATR estimate hai; T1 par partial profit book karke SL cost par laayein.</i>"
     ]
     return "\n".join(lines)
 
@@ -594,10 +594,8 @@ def run_bot():
     smart_api = login_angel_one()
     current_opts, expiry_str = load_nifty_options_master()
 
-    send_telegram(
-        f"🟢 <b>JS NIFTY A-to-Z Options Bot Online!</b>\n"
-        f"Expiry: {expiry_str} | ITM + ATM + OTM (Buy & Sell) Ready."
-    )
+    # Silent mode: sirf GitHub logs mein print hoga, Telegram par sirf asli trade signals aayenge
+    logging.info("JS NIFTY A-to-Z Options Bot Online | Expiry: %s", expiry_str)
 
     start_ts = time.time()
     last_signal_key = None
