@@ -2,7 +2,7 @@ name: Run Nifty Algo Bot
 
 on:
   schedule:
-    - cron: '*/5 3-10 * * 1-5'
+    - cron: '*/5 3-10 * * 1-5' # Har 5 minute mein chalega (Market hours mein)
   workflow_dispatch:
 
 concurrency:
@@ -20,10 +20,11 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.11' # 3.10 se 3.11 kar diya (faster hai)
 
+      # Yahan change kiya hai (requirements.txt use karne ke liye)
       - name: Install Libraries
-        run: pip install smartapi-python pyotp requests pandas numpy websocket-client logzero
+        run: pip install -r requirements.txt
 
       - name: Run Nifty Algo
         env:
