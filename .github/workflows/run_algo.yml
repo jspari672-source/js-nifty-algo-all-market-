@@ -20,11 +20,11 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11' # 3.10 se 3.11 kar diya (faster hai)
+          python-version: '3.11'
 
-      # Yahan change kiya hai (requirements.txt use karne ke liye)
+      # Yahan maine wapas libraries daal di hain
       - name: Install Libraries
-        run: pip install -r requirements.txt
+        run: pip install smartapi-python pyotp requests pandas numpy websocket-client logzero
 
       - name: Run Nifty Algo
         env:
