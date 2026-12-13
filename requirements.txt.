@@ -1,6 +1,7 @@
-numpy
-pandas
-requests
 smartapi-python
 pyotp
-yfinance
+requests
+pandas
+numpy
+websocket-client
+logzero
