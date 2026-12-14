@@ -17,7 +17,7 @@ TOTP_SECRET = (os.getenv("ANGEL_TOTP_SECRET") or "ZU4PXBTL546UV3AKOJSOK2PPTY").s
 BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9211245162:AAEaFJralBido87IvC32lVgKjnHXRkI1Oio").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 
-# Exact Rs 6 se Rs 20.5 Low-Premium CE & PE Zone (Screenshot jaisa: Rs 5.5 - Rs 12)
+# Exact Rs 6 se Rs 20.5 Low-Premium CE & PE Zone (Screenshot jaisa: Rs 6.5 - Rs 20)
 MIN_PREMIUM = 6.0
 MAX_PREMIUM = 20.5
 IDEAL_PREMIUM = 12.5
