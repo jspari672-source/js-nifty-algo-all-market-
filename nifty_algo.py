@@ -18,9 +18,9 @@ BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9211245162:AAEaFJralBido87IvC32lVgK
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 
 # Exact Rs 5 se Rs 12.5 Low-Premium CE & PE Zone (Screenshot jaisa: Rs 5.5 - Rs 12)
-MIN_PREMIUM = 5.0
-MAX_PREMIUM = 12.5
-IDEAL_PREMIUM = 6.5
+MIN_PREMIUM = 6.0
+MAX_PREMIUM = 20.5
+IDEAL_PREMIUM = 12.5
 MIN_OI = 50000
 RISK_FREE = 0.07
 
