@@ -1,4 +1,4 @@
-import os
+Import os
 import time
 import math
 import logging
@@ -17,15 +17,15 @@ TOTP_SECRET = (os.getenv("ANGEL_TOTP_SECRET") or "ZU4PXBTL546UV3AKOJSOK2PPTY").s
 BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9211245162:AAEaFJralBido87IvC32lVgKjnHXRkI1Oio").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 
-# Exact Rs 6 se Rs 20.5 Low-Premium CE & PE Zone (Ideal Entry ~Rs 10)
+# Exact Rs 6 se Rs 20.5 Low-Premium CE & PE Zone (Screenshot jaisa: Rs 6.5 - Rs 20)
 MIN_PREMIUM = 6.0
 MAX_PREMIUM = 20.5
-IDEAL_PREMIUM = 10.0
+IDEAL_PREMIUM = 12.5
 MIN_OI = 50000
 RISK_FREE = 0.07
 
 IST = timezone(timedelta(hours=5, minutes=30))
-SCAN_INTERVAL_SEC = 45
+SCAN_INTERVAL_SEC = 25
 MAX_SESSION_SEC = 285
 
 logging.basicConfig(
@@ -268,14 +268,14 @@ def implied_vol(price, S, K, T, opt):
 
 def scan_ce_pe_low_premiums(smart_api, current_opts, nifty_ltp, expiry_dt, atr, is_long):
     """
-    CE aur PE dono side ke Rs 6 - Rs 20.5 (ideal ~Rs 10) strikes scan karta hai,
-    Greeks (Delta, Gamma, Theta, IV) nikalta hai, aur exact projected points deta hai.
+    CE aur PE dono side ke Rs 5 - Rs 12.5 strikes scan karta hai,
+    Greeks (Delta, Gamma, Theta, IV) nikalta hai, aur confirm projected points deta hai.
     """
     atm_strike = round(nifty_ltp / 50) * 50
     T_now = max((expiry_dt - now_ist()).total_seconds(), 300) / (365.0 * 24 * 3600)
 
-    ce_sub = current_opts[(current_opts["symbol"].str.endswith("CE")) & (current_opts["strike_num"] >= atm_strike + 50) & (current_opts["strike_num"] <= atm_strike + 2200)]
-    pe_sub = current_opts[(current_opts["symbol"].str.endswith("PE")) & (current_opts["strike_num"] <= atm_strike - 50) & (current_opts["strike_num"] >= atm_strike - 2200)]
+    ce_sub = current_opts[(current_opts["symbol"].str.endswith("CE")) & (current_opts["strike_num"] >= atm_strike + 250) & (current_opts["strike_num"] <= atm_strike + 2200)]
+    pe_sub = current_opts[(current_opts["symbol"].str.endswith("PE")) & (current_opts["strike_num"] <= atm_strike - 250) & (current_opts["strike_num"] >= atm_strike - 2200)]
     combined = pd.concat([ce_sub, pe_sub])
 
     tokens = combined["token"].tolist()
@@ -288,7 +288,7 @@ def scan_ce_pe_low_premiums(smart_api, current_opts, nifty_ltp, expiry_dt, atr, 
     for i in range(0, len(tokens), 50):
         chunk = tokens[i:i + 50]
         try:
-            time.sleep(0.5)
+            time.sleep(0.45)
             res = smart_api.getMarketData("FULL", {"NFO": chunk})
             for q in (res.get("data") or {}).get("fetched", []):
                 tok = str(q.get("symbolToken"))
@@ -303,6 +303,7 @@ def scan_ce_pe_low_premiums(smart_api, current_opts, nifty_ltp, expiry_dt, atr, 
         except Exception as e:
             logging.warning("Chain scan wait: %s", e)
 
+    # PCR Calculation from scanned liquidity
     total_ce_oi = sum(x["oi"] for x in ce_list)
     total_pe_oi = sum(x["oi"] for x in pe_list)
     pcr = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else 1.0
@@ -317,31 +318,29 @@ def scan_ce_pe_low_premiums(smart_api, current_opts, nifty_ltp, expiry_dt, atr, 
         iv = implied_vol(entry, nifty_ltp, K, T_now, opt_type)
         _, delta, gamma, theta_day = bs_price_and_greeks(nifty_ltp, K, T_now, iv, opt_type)
 
-        # Spot breakout moves (+40, +75, +120 pts minimum ATR-scaled)
-        m1 = round(max(atr * 2.5, 40.0), 0)
-        m2 = round(max(atr * 4.2, 75.0), 0)
-        m3 = round(max(atr * 6.5, 120.0), 0)
+        # Spot breakout moves (ATR-based)
+        m1 = max(atr * 2.2, 35.0)
+        m2 = max(atr * 3.8, 60.0)
+        m3 = max(atr * 5.5, 90.0)
         d_sign = 1 if opt_type == "CE" else -1
 
-        p1 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * m1, K, max(T_now - 900 / 31536000, 1e-5), iv, opt_type)[0] - entry, 1), round(entry * 0.45, 1))
-        p2 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * m2, K, max(T_now - 1800 / 31536000, 1e-5), iv, opt_type)[0] - entry, 1), round(entry * 1.10, 1))
-        p3 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * m3, K, max(T_now - 2700 / 31536000, 1e-5), iv, opt_type)[0] - entry, 1), round(entry * 2.00, 1))
+        p1 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * m1, K, max(T_now - 900 / 31536000, 1e-5), iv, opt_type)[0] - entry, 1), 3.5)
+        p2 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * m2, K, max(T_now - 1800 / 31536000, 1e-5), iv, opt_type)[0] - entry, 1), 8.5)
+        p3 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * m3, K, max(T_now - 2700 / 31536000, 1e-5), iv, opt_type)[0] - entry, 1), 14.0)
 
-        sl_pts = max(round(entry * 0.30, 1), 2.0)
+        sl_pts = max(round(entry * 0.30, 1), 1.8)
         return {
             **best,
             "sl": max(round(entry - sl_pts, 1), 1.0),
             "sl_pts": sl_pts,
-            "t1": round(entry + p1, 1), "p1": p1, "m1": int(m1),
-            "t2": round(entry + p2, 1), "p2": p2, "m2": int(m2),
-            "t3": round(entry + p3, 1), "p3": p3, "m3": int(m3),
+            "t1": round(entry + p1, 1), "p1": p1,
+            "t2": round(entry + p2, 1), "p2": p2,
+            "t3": round(entry + p3, 1), "p3": p3,
             "delta": round(delta, 2),
             "gamma": round(gamma, 4),
             "theta": round(theta_day, 2),
             "iv": round(iv * 100, 1),
-            "spot_t1": round(nifty_ltp + d_sign * m1, 1),
             "spot_t2": round(nifty_ltp + d_sign * m2, 1),
-            "spot_t3": round(nifty_ltp + d_sign * m3, 1),
         }
 
     return enrich_strike(ce_list, "CE"), enrich_strike(pe_list, "PE"), pcr
@@ -350,7 +349,6 @@ def scan_ce_pe_low_premiums(smart_api, current_opts, nifty_ltp, expiry_dt, atr, 
 # ------------------------- MULTI-TIMEFRAME AI ENGINE -------------------------
 def fetch_candles(smart_api, interval, days):
     abhi = now_ist()
-    time.sleep(1.5)
     try:
         res = smart_api.getCandleData({
             "exchange": "NSE",
@@ -361,7 +359,7 @@ def fetch_candles(smart_api, interval, days):
         })
     except Exception as e:
         logging.warning("Candle API wait: %s", e)
-        time.sleep(5.0)
+        time.sleep(2.0)
         return None
     if not res or not res.get("status") or not res.get("data"):
         return None
@@ -371,12 +369,19 @@ def fetch_candles(smart_api, interval, days):
     return df
 
 
-def analyze_nifty_ai_smc(smart_api, cached_htf_trend):
+def analyze_nifty_ai_smc(smart_api):
     df3_raw = fetch_candles(smart_api, "THREE_MINUTE", 3)
     if df3_raw is None or len(df3_raw) < 60:
         return None, None
 
-    htf_trend = cached_htf_trend
+    df15_raw = fetch_candles(smart_api, "FIFTEEN_MINUTE", 5)
+    htf_trend = 0
+    if df15_raw is not None and len(df15_raw) > 30:
+        df15 = add_indicators(df15_raw.iloc[:-1].reset_index(drop=True))
+        h = df15.iloc[-1]
+        if not pd.isna(h["ema21"]):
+            htf_trend = 1 if (h["ema9"] > h["ema21"] and h["supertrend_dir"] == 1) else (-1 if (h["ema9"] < h["ema21"] and h["supertrend_dir"] == -1) else 0)
+
     live_spot = round(float(df3_raw.iloc[-1]["close"]), 2)
     df_closed = add_indicators(df3_raw.iloc[:-1].reset_index(drop=True))
     c, p, live_c = df_closed.iloc[-1], df_closed.iloc[-2], df3_raw.iloc[-1]
@@ -507,12 +512,12 @@ def build_alert_message(sig, ce_q, pe_q, pcr, expiry_str, abhi):
 
     if primary:
         lines.extend([
-            f"🎯 <b>PRIMARY ~Rs 10 LOW-PREMIUM BUY ({primary['opt']}):</b>",
+            f"🎯 <b>PRIMARY LOW-PREMIUM BUY ({primary['opt']}):</b>",
             f"📌 Strike: <code>{primary['symbol']}</code> (OI: {primary['oi']:,})",
-            f"💰 <b>Entry: Rs {primary['ltp']}</b> (Target ~Rs 10 Zone)",
-            f"⚡ <b>T1:</b> Rs {primary['t1']} (<b>+{primary['p1']} pts</b> | Nifty {primary['m1']} pts move -> {primary['spot_t1']})",
-            f"⚡ <b>T2:</b> Rs {primary['t2']} (<b>+{primary['p2']} pts</b> | Nifty {primary['m2']} pts move -> {primary['spot_t2']})",
-            f"⚡ <b>T3:</b> Rs {primary['t3']} (<b>+{primary['p3']} pts</b> | Nifty {primary['m3']} pts move -> {primary['spot_t3']})",
+            f"💰 <b>Entry: Rs {primary['ltp']}</b> (Rs 5 - Rs 12 Zone)",
+            f"⚡ <b>T1:</b> Rs {primary['t1']} (<b>+{primary['p1']} pts</b>)",
+            f"⚡ <b>T2:</b> Rs {primary['t2']} (<b>+{primary['p2']} pts</b> | Spot {primary['spot_t2']})",
+            f"⚡ <b>T3:</b> Rs {primary['t3']} (<b>+{primary['p3']} pts</b>)",
             f"🛡️ <b>Strict SL:</b> Rs {primary['sl']} (-{primary['sl_pts']} pts)",
             f"🧠 <b>AI Greeks:</b> Delta {primary['delta']} | Gamma {primary['gamma']} | Theta {primary['theta']}/day | IV {primary['iv']}%",
         ])
@@ -529,7 +534,7 @@ def build_alert_message(sig, ce_q, pe_q, pcr, expiry_str, abhi):
         f"📐 <b>A-to-Z SMC Setup:</b> {sig['setup_text']}",
         "✅ <b>Confirm:</b> 15m + 3m EMA + Supertrend + MACD + RSI",
         f"⏰ {abhi.strftime('%d-%b-%Y %I:%M:%S %p IST')}",
-        "💡 <i>Black-Scholes + Delta/Gamma projection hai; T1 par 50% book karke SL cost par laayein.</i>"
+        "💡 <i>Black-Scholes + Gamma projection hai; T1 (+5 to +10 pts) par partial book karke SL cost par laayein.</i>"
     ])
     return "\n".join(lines)
 
@@ -543,16 +548,7 @@ def run_bot():
     smart_api = login_angel_one()
     current_opts, expiry_str, expiry_dt = load_nifty_options_master()
 
-    # 15m trend ko sirf 1 baar session ke start mein fetch karein (API rate-limit bachane ke liye)
-    cached_htf_trend = 0
-    df15_raw = fetch_candles(smart_api, "FIFTEEN_MINUTE", 5)
-    if df15_raw is not None and len(df15_raw) > 30:
-        df15 = add_indicators(df15_raw.iloc[:-1].reset_index(drop=True))
-        h = df15.iloc[-1]
-        if not pd.isna(h["ema21"]):
-            cached_htf_trend = 1 if (h["ema9"] > h["ema21"] and h["supertrend_dir"] == 1) else (-1 if (h["ema9"] < h["ema21"] and h["supertrend_dir"] == -1) else 0)
-
-    logging.info("AI Smart NIFTY Sniper Online | Expiry: %s | 15m Trend: %s", expiry_str, cached_htf_trend)
+    logging.info("AI Smart NIFTY Sniper Online | Expiry: %s", expiry_str)
 
     start_ts = time.time()
     last_signal_key = None
@@ -562,7 +558,7 @@ def run_bot():
         if not is_market_hours(abhi):
             break
 
-        sig, live_spot = analyze_nifty_ai_smc(smart_api, cached_htf_trend)
+        sig, live_spot = analyze_nifty_ai_smc(smart_api)
         if sig:
             sig_key = f"{sig['opt_type']}_{sig['setup_text']}"
             if sig_key != last_signal_key:
