@@ -350,7 +350,7 @@ def scan_ce_pe_low_premiums(smart_api, current_opts, nifty_ltp, expiry_dt, atr, 
 # ------------------------- MULTI-TIMEFRAME AI ENGINE -------------------------
 def fetch_candles(smart_api, interval, days):
     abhi = now_ist()
-    time.sleep(1.2)
+    time.sleep(1.5)
     try:
         res = smart_api.getCandleData({
             "exchange": "NSE",
@@ -371,19 +371,12 @@ def fetch_candles(smart_api, interval, days):
     return df
 
 
-def analyze_nifty_ai_smc(smart_api):
+def analyze_nifty_ai_smc(smart_api, cached_htf_trend):
     df3_raw = fetch_candles(smart_api, "THREE_MINUTE", 3)
     if df3_raw is None or len(df3_raw) < 60:
         return None, None
 
-    df15_raw = fetch_candles(smart_api, "FIFTEEN_MINUTE", 5)
-    htf_trend = 0
-    if df15_raw is not None and len(df15_raw) > 30:
-        df15 = add_indicators(df15_raw.iloc[:-1].reset_index(drop=True))
-        h = df15.iloc[-1]
-        if not pd.isna(h["ema21"]):
-            htf_trend = 1 if (h["ema9"] > h["ema21"] and h["supertrend_dir"] == 1) else (-1 if (h["ema9"] < h["ema21"] and h["supertrend_dir"] == -1) else 0)
-
+    htf_trend = cached_htf_trend
     live_spot = round(float(df3_raw.iloc[-1]["close"]), 2)
     df_closed = add_indicators(df3_raw.iloc[:-1].reset_index(drop=True))
     c, p, live_c = df_closed.iloc[-1], df_closed.iloc[-2], df3_raw.iloc[-1]
@@ -550,7 +543,16 @@ def run_bot():
     smart_api = login_angel_one()
     current_opts, expiry_str, expiry_dt = load_nifty_options_master()
 
-    logging.info("AI Smart NIFTY Sniper Online | Expiry: %s", expiry_str)
+    # 15m trend ko sirf 1 baar session ke start mein fetch karein (API rate-limit bachane ke liye)
+    cached_htf_trend = 0
+    df15_raw = fetch_candles(smart_api, "FIFTEEN_MINUTE", 5)
+    if df15_raw is not None and len(df15_raw) > 30:
+        df15 = add_indicators(df15_raw.iloc[:-1].reset_index(drop=True))
+        h = df15.iloc[-1]
+        if not pd.isna(h["ema21"]):
+            cached_htf_trend = 1 if (h["ema9"] > h["ema21"] and h["supertrend_dir"] == 1) else (-1 if (h["ema9"] < h["ema21"] and h["supertrend_dir"] == -1) else 0)
+
+    logging.info("AI Smart NIFTY Sniper Online | Expiry: %s | 15m Trend: %s", expiry_str, cached_htf_trend)
 
     start_ts = time.time()
     last_signal_key = None
@@ -560,7 +562,7 @@ def run_bot():
         if not is_market_hours(abhi):
             break
 
-        sig, live_spot = analyze_nifty_ai_smc(smart_api)
+        sig, live_spot = analyze_nifty_ai_smc(smart_api, cached_htf_trend)
         if sig:
             sig_key = f"{sig['opt_type']}_{sig['setup_text']}"
             if sig_key != last_signal_key:
