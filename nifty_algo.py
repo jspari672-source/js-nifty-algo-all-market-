@@ -1,4 +1,5 @@
 import os
+import json
 import time
 import math
 import logging
@@ -9,6 +10,7 @@ import requests
 import pyotp
 from SmartApi import SmartConnect
 
+# ==================== CONFIGURATION (DIRECT FALLBACK INCLUDED) ====================
 API_KEY = (os.getenv("ANGEL_API_KEY") or "PWteqQyK").strip()
 CLIENT_ID = (os.getenv("ANGEL_CLIENT_ID") or "J53344693").strip()
 PASSWORD = (os.getenv("ANGEL_PASSWORD") or "1992").strip()
@@ -17,16 +19,18 @@ TOTP_SECRET = (os.getenv("ANGEL_TOTP_SECRET") or "ZU4PXBTL546UV3AKOJSOK2PPTY").s
 BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9211245162:AAEaFJralBido87IvC32lVgKjnHXRkI1Oio").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 
-# Exact Rs 6 se Rs 20.5 Low-Premium CE & PE Zone (Screenshot jaisa: Rs 6.5 - Rs 20)
-MIN_PREMIUM = 6.0
-MAX_PREMIUM = 20.5
-IDEAL_PREMIUM = 12.5
-MIN_OI = 50000
-RISK_FREE = 0.07
+# 3 Dedicated Option Tiers (OTM, ATM, ITM)
+TIERS = {
+    "OTM": {"min": 6.0, "max": 20.0, "ideal": 13.0, "label": "OTM LOW-PREMIUM SNIPER (₹6 - ₹20)"},
+    "ATM": {"min": 20.0, "max": 40.0, "ideal": 28.0, "label": "ATM MOMENTUM ROCKET (₹20 - ₹40)"},
+    "ITM": {"min": 50.0, "max": 200.0, "ideal": 110.0, "label": "ITM HIGH-DELTA PRO (₹50 - ₹200)"},
+}
 
+RISK_FREE = 0.07
 IST = timezone(timedelta(hours=5, minutes=30))
 SCAN_INTERVAL_SEC = 25
-MAX_SESSION_SEC = 285
+MAX_SESSION_SEC = 275
+STATE_FILE = "js_algo_state.json"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -39,22 +43,44 @@ def now_ist():
 
 
 def is_market_hours(abhi):
-    if abhi.weekday() >= 5:
+    if abhi.weekday() >= 5:  # Saturday=5, Sunday=6
         return False
     mins = abhi.hour * 60 + abhi.minute
     return (9 * 60 + 15) <= mins <= (15 * 60 + 30)
 
 
+def load_state():
+    today_str = now_ist().strftime("%Y-%m-%d")
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r") as f:
+                st = json.load(f)
+            if st.get("date") == today_str:
+                return st
+        except Exception:
+            pass
+    return {"date": today_str, "morning_ping": False, "sent_signals": {}}
+
+
+def save_state(st):
+    try:
+        with open(STATE_FILE, "w") as f:
+            json.dump(st, f, indent=2)
+    except Exception as e:
+        logging.warning("State save warning: %s", e)
+
+
 def send_telegram(message):
     print(message)
     if not BOT_TOKEN or not CHAT_ID:
+        logging.warning("Telegram credentials missing.")
         return
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     try:
         r = requests.post(
             url,
             json={"chat_id": CHAT_ID, "text": message, "parse_mode": "HTML"},
-            timeout=10
+            timeout=12
         )
         logging.info("Telegram Sent Status: %s", r.status_code)
     except Exception as e:
@@ -62,8 +88,8 @@ def send_telegram(message):
 
 
 def login_angel_one():
-    if not PASSWORD:
-        raise RuntimeError("ANGEL_PASSWORD secret missing!")
+    if not all([API_KEY, CLIENT_ID, PASSWORD, TOTP_SECRET]):
+        raise RuntimeError("Missing Angel One Credentials!")
     smart_api = SmartConnect(api_key=API_KEY)
     totp = pyotp.TOTP(TOTP_SECRET).now()
     data = smart_api.generateSession(CLIENT_ID, PASSWORD, totp)
@@ -75,24 +101,30 @@ def login_angel_one():
 
 def load_nifty_options_master():
     url = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
-    instruments = requests.get(url, timeout=25).json()
+    instruments = requests.get(url, timeout=30).json()
     df_inst = pd.DataFrame(instruments)
     nifty_opts = df_inst[
         (df_inst["name"] == "NIFTY") & (df_inst["instrumenttype"] == "OPTIDX")
     ].copy()
-    nifty_opts["expiry_dt"] = pd.to_datetime(
-        nifty_opts["expiry"], format="%d%b%Y", errors="coerce"
-    )
+
+    # Robust multi-format expiry parser
+    nifty_opts["expiry_dt"] = pd.to_datetime(nifty_opts["expiry"], errors="coerce")
+    nifty_opts = nifty_opts.dropna(subset=["expiry_dt"])
+
     today_norm = pd.Timestamp.now(tz="Asia/Kolkata").tz_localize(None).normalize()
-    nearest_expiry = nifty_opts[nifty_opts["expiry_dt"] >= today_norm]["expiry_dt"].min()
+    future_expiries = nifty_opts[nifty_opts["expiry_dt"] >= today_norm]["expiry_dt"]
+    if future_expiries.empty:
+        raise RuntimeError("No upcoming NIFTY expiry found in ScripMaster!")
+
+    nearest_expiry = future_expiries.min()
     current_opts = nifty_opts[nifty_opts["expiry_dt"] == nearest_expiry].copy()
     current_opts["strike_num"] = current_opts["strike"].astype(float) / 100.0
     expiry_dt = nearest_expiry.to_pydatetime().replace(hour=15, minute=30, tzinfo=IST)
-    logging.info("Expiry Loaded: %s", nearest_expiry.strftime("%d-%b-%Y"))
+    logging.info("Expiry Loaded: %s | Strikes: %d", nearest_expiry.strftime("%d-%b-%Y"), len(current_opts))
     return current_opts, nearest_expiry.strftime("%d-%b-%Y"), expiry_dt
 
 
-# ------------------------- TOP INDICATORS -------------------------
+# ==================== TOP TECHNICAL INDICATORS ====================
 def compute_supertrend(df, period=10, multiplier=3.0):
     hl2 = (df["high"] + df["low"]) / 2.0
     atr = df["atr"]
@@ -130,21 +162,31 @@ def add_indicators(df):
     df["ema21"] = c.ewm(span=21, adjust=False).mean()
     df["ema50"] = c.ewm(span=50, adjust=False).mean()
 
-    df["res_channel"] = df["high"].rolling(10).max().shift(1)
-    df["sup_channel"] = df["low"].rolling(10).min().shift(1)
+    # Rolling Support & Resistance Channels (Short & Major Swing)
+    df["res_10"] = df["high"].rolling(10).max().shift(1)
+    df["sup_10"] = df["low"].rolling(10).min().shift(1)
+    df["major_res"] = df["high"].rolling(35).max().shift(1)
+    df["major_sup"] = df["low"].rolling(35).min().shift(1)
 
+    # Volume Moving Average & Spike Detection
+    df["vol_ma20"] = df["volume"].rolling(20).mean()
+    df["vol_ratio"] = np.where(df["vol_ma20"] > 0, df["volume"] / df["vol_ma20"], 1.0)
+
+    # MACD (12, 26, 9)
     ema12 = c.ewm(span=12, adjust=False).mean()
     ema26 = c.ewm(span=26, adjust=False).mean()
     df["macd"] = ema12 - ema26
     df["macd_sig"] = df["macd"].ewm(span=9, adjust=False).mean()
     df["macd_hist"] = df["macd"] - df["macd_sig"]
 
+    # RSI (14)
     delta = c.diff()
     gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False).mean()
     loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False).mean()
     rs = gain / loss.replace(0, np.nan)
     df["rsi"] = 100 - (100 / (1 + rs))
 
+    # ATR (14)
     prev_c = c.shift(1)
     tr = pd.concat([
         df["high"] - df["low"],
@@ -153,8 +195,10 @@ def add_indicators(df):
     ], axis=1).max(axis=1)
     df["atr"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
 
+    # Supertrend (10, 3)
     df = compute_supertrend(df, period=10, multiplier=3.0)
 
+    # ADX (14)
     up = df["high"].diff()
     dn = -df["low"].diff()
     pdm = pd.Series(np.where((up > dn) & (up > 0), up, 0.0), index=df.index)
@@ -166,42 +210,40 @@ def add_indicators(df):
     return df
 
 
-# ------------------------- A-TO-Z SMC SETUPS -------------------------
-def ema_9_15_crossed(df, direction="LONG", lookback=4):
+# ==================== A-TO-Z SMART MONEY CONCEPTS (SMC) ====================
+def ema_9_15_crossed(df, direction="LONG", lookback=5):
     for i in range(1, lookback + 1):
         cur = df.iloc[-i]
         prev = df.iloc[-i - 1]
-        if direction == "LONG":
-            if prev["ema9"] <= prev["ema15"] and cur["ema9"] > cur["ema15"]:
-                return True
-        else:
-            if prev["ema9"] >= prev["ema15"] and cur["ema9"] < cur["ema15"]:
-                return True
+        if direction == "LONG" and prev["ema9"] <= prev["ema15"] and cur["ema9"] > cur["ema15"]:
+            return True
+        if direction == "SHORT" and prev["ema9"] >= prev["ema15"] and cur["ema9"] < cur["ema15"]:
+            return True
     return False
 
 
 def detect_liquidity_sweep(df):
     c1, c2 = df.iloc[-1], df.iloc[-2]
-    sup, res = c1["sup_channel"], c1["res_channel"]
-    bull_sweep = ((c1["low"] < sup and c1["close"] > sup) or (c2["low"] < sup and c2["close"] > sup)) and c1["close"] > c1["open"]
-    bear_sweep = ((c1["high"] > res and c1["close"] < res) or (c2["high"] > res and c2["close"] < res)) and c1["close"] < c1["open"]
-    return bull_sweep, bear_sweep
+    sup, res = c1["sup_10"], c1["res_10"]
+    bull = ((c1["low"] < sup and c1["close"] > sup) or (c2["low"] < sup and c2["close"] > sup)) and c1["close"] > c1["open"]
+    bear = ((c1["high"] > res and c1["close"] < res) or (c2["high"] > res and c2["close"] < res)) and c1["close"] < c1["open"]
+    return bull, bear
 
 
-def detect_engulfing(df):
+def detect_order_block_engulfing(df):
     c, p = df.iloc[-1], df.iloc[-2]
     p_body, c_body = abs(p["close"] - p["open"]), abs(c["close"] - c["open"])
     if p_body <= 0:
         return False, False
-    bull_engulf = p["close"] < p["open"] and c["close"] > c["open"] and c["open"] <= p["close"] and c["close"] >= p["open"] and c_body >= 1.1 * p_body
-    bear_engulf = p["close"] > p["open"] and c["close"] < c["open"] and c["open"] >= p["close"] and c["close"] <= p["open"] and c_body >= 1.1 * p_body
-    return bull_engulf, bear_engulf
+    bull = p["close"] < p["open"] and c["close"] > c["open"] and c["open"] <= p["close"] and c["close"] >= p["open"] and c_body >= 1.05 * p_body
+    bear = p["close"] > p["open"] and c["close"] < c["open"] and c["open"] >= p["close"] and c["close"] <= p["open"] and c_body >= 1.05 * p_body
+    return bull, bear
 
 
 def detect_fvg_retest(df):
     c = df.iloc[-1]
     bull_fvg, bear_fvg = False, False
-    for idx in range(len(df) - 7, len(df) - 2):
+    for idx in range(len(df) - 8, len(df) - 2):
         if idx < 2:
             continue
         c1_fvg, c3_fvg = df.iloc[idx - 2], df.iloc[idx]
@@ -215,18 +257,18 @@ def detect_fvg_retest(df):
 
 
 def detect_fibo_golden_pocket(df):
-    recent = df.iloc[-25:-1]
+    recent = df.iloc[-28:-1]
     c = df.iloc[-1]
-    swing_high, swing_low = recent["high"].max(), recent["low"].min()
-    rng = swing_high - swing_low
+    sh, sl = recent["high"].max(), recent["low"].min()
+    rng = sh - sl
     if rng <= 0:
         return False, False
-    bull_fibo = c["ema9"] > c["ema15"] and (swing_high - 0.65 * rng) <= c["low"] <= (swing_high - 0.382 * rng) and c["close"] > c["open"] and c["close"] >= c["ema15"]
-    bear_fibo = c["ema9"] < c["ema15"] and (swing_low + 0.382 * rng) <= c["high"] <= (swing_low + 0.65 * rng) and c["close"] < c["open"] and c["close"] <= c["ema15"]
-    return bull_fibo, bear_fibo
+    bull = c["ema9"] > c["ema15"] and (sh - 0.65 * rng) <= c["low"] <= (sh - 0.382 * rng) and c["close"] > c["open"]
+    bear = c["ema9"] < c["ema15"] and (sl + 0.382 * rng) <= c["high"] <= (sl + 0.65 * rng) and c["close"] < c["open"]
+    return bull, bear
 
 
-# ------------------------- AI OPTION KNOWLEDGE & GREEKS -------------------------
+# ==================== BLACK-SCHOLES & RESISTANCE-CAPPED TARGET ENGINE ====================
 def _ncdf(x):
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
@@ -254,10 +296,10 @@ def bs_price_and_greeks(S, K, T, sigma, opt):
 
 
 def implied_vol(price, S, K, T, opt):
-    lo, hi = 0.03, 3.5
+    lo, hi = 0.04, 3.5
     if bs_price_and_greeks(S, K, T, hi, opt)[0] < price or bs_price_and_greeks(S, K, T, lo, opt)[0] > price:
-        return 0.22
-    for _ in range(50):
+        return 0.18
+    for _ in range(45):
         mid = (lo + hi) / 2.0
         if bs_price_and_greeks(S, K, T, mid, opt)[0] < price:
             lo = mid
@@ -266,87 +308,102 @@ def implied_vol(price, S, K, T, opt):
     return (lo + hi) / 2.0
 
 
-def scan_ce_pe_low_premiums(smart_api, current_opts, nifty_ltp, expiry_dt, atr, is_long):
+def scan_all_option_tiers(smart_api, current_opts, nifty_ltp, expiry_dt, sig):
     """
-    CE aur PE dono side ke Rs 5 - Rs 12.5 strikes scan karta hai,
-    Greeks (Delta, Gamma, Theta, IV) nikalta hai, aur confirm projected points deta hai.
+    Scans CE & PE across OTM (6-20), ATM (20-40), and ITM (50-200).
+    Uses actual Resistance/Support distance + Black-Scholes Greeks to project exact option targets.
     """
     atm_strike = round(nifty_ltp / 50) * 50
-    T_now = max((expiry_dt - now_ist()).total_seconds(), 300) / (365.0 * 24 * 3600)
+    T_now = max((expiry_dt - now_ist()).total_seconds(), 600) / (365.0 * 24 * 3600)
 
-    ce_sub = current_opts[(current_opts["symbol"].str.endswith("CE")) & (current_opts["strike_num"] >= atm_strike + 250) & (current_opts["strike_num"] <= atm_strike + 2200)]
-    pe_sub = current_opts[(current_opts["symbol"].str.endswith("PE")) & (current_opts["strike_num"] <= atm_strike - 250) & (current_opts["strike_num"] >= atm_strike - 2200)]
+    ce_sub = current_opts[
+        (current_opts["symbol"].str.endswith("CE")) &
+        (current_opts["strike_num"] >= atm_strike - 400) &
+        (current_opts["strike_num"] <= atm_strike + 1800)
+    ]
+    pe_sub = current_opts[
+        (current_opts["symbol"].str.endswith("PE")) &
+        (current_opts["strike_num"] <= atm_strike + 400) &
+        (current_opts["strike_num"] >= atm_strike - 1800)
+    ]
     combined = pd.concat([ce_sub, pe_sub])
-
     tokens = combined["token"].tolist()
     info = {
         str(r["token"]): {"symbol": r["symbol"], "strike": int(r["strike_num"]), "opt": r["symbol"][-2:]}
         for _, r in combined.iterrows()
     }
 
-    ce_list, pe_list = [], []
+    quotes = []
     for i in range(0, len(tokens), 50):
         chunk = tokens[i:i + 50]
         try:
-            time.sleep(0.45)
+            time.sleep(0.35)
             res = smart_api.getMarketData("FULL", {"NFO": chunk})
             for q in (res.get("data") or {}).get("fetched", []):
                 tok = str(q.get("symbolToken"))
                 ltp = float(q.get("ltp") or 0)
                 oi = int(q.get("opnInterest") or 0)
-                if tok in info and MIN_PREMIUM <= ltp <= MAX_PREMIUM and oi >= MIN_OI:
-                    item = {**info[tok], "ltp": round(ltp, 2), "oi": oi, "diff": abs(ltp - IDEAL_PREMIUM)}
-                    if item["opt"] == "CE":
-                        ce_list.append(item)
-                    else:
-                        pe_list.append(item)
+                if tok in info and ltp >= 5.5:
+                    quotes.append({**info[tok], "ltp": round(ltp, 2), "oi": oi})
         except Exception as e:
-            logging.warning("Chain scan wait: %s", e)
+            logging.warning("Chain fetch retry: %s", e)
 
-    # PCR Calculation from scanned liquidity
-    total_ce_oi = sum(x["oi"] for x in ce_list)
-    total_pe_oi = sum(x["oi"] for x in pe_list)
+    total_ce_oi = sum(x["oi"] for x in quotes if x["opt"] == "CE")
+    total_pe_oi = sum(x["oi"] for x in quotes if x["opt"] == "PE")
     pcr = round(total_pe_oi / total_ce_oi, 2) if total_ce_oi > 0 else 1.0
 
-    def enrich_strike(lst, opt_type):
-        if not lst:
-            return None
-        lst.sort(key=lambda x: (round(x["diff"], 1), -x["oi"]))
-        best = lst[0]
+    opt_needed = sig["opt_type"]
+    d_sign = 1 if opt_needed == "CE" else -1
+    atr = sig["atr"]
+
+    # Smart Resistance/Support Room Calculation (Spot points available before reversal zone)
+    room_pts = sig["room_pts"]
+    spot_m1 = round(min(max(atr * 2.0, 30.0), max(room_pts * 0.65, 35.0)), 1)
+    spot_m2 = round(min(max(atr * 3.5, 55.0), max(room_pts * 1.05, 60.0)), 1)
+    spot_m3 = round(max(spot_m2 + atr * 2.0, 85.0), 1)
+
+    tier_results = {}
+    for tier_name, cfg in TIERS.items():
+        candidates = [
+            x for x in quotes
+            if x["opt"] == opt_needed and cfg["min"] <= x["ltp"] <= cfg["max"]
+        ]
+        if not candidates:
+            continue
+
+        candidates.sort(key=lambda x: (-x["oi"], abs(x["ltp"] - cfg["ideal"])))
+        best = candidates[0]
         entry = best["ltp"]
         K = float(best["strike"])
-        iv = implied_vol(entry, nifty_ltp, K, T_now, opt_type)
-        _, delta, gamma, theta_day = bs_price_and_greeks(nifty_ltp, K, T_now, iv, opt_type)
+        iv = implied_vol(entry, nifty_ltp, K, T_now, opt_needed)
+        _, delta, gamma, theta_day = bs_price_and_greeks(nifty_ltp, K, T_now, iv, opt_needed)
 
-        # Spot breakout moves (ATR-based)
-        m1 = max(atr * 2.2, 35.0)
-        m2 = max(atr * 3.8, 60.0)
-        m3 = max(atr * 5.5, 90.0)
-        d_sign = 1 if opt_type == "CE" else -1
+        gain1 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * spot_m1, K, max(T_now - 900 / 31536000, 1e-5), iv, opt_needed)[0] - entry, 1), round(entry * 0.22, 1))
+        gain2 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * spot_m2, K, max(T_now - 1800 / 31536000, 1e-5), iv, opt_needed)[0] - entry, 1), round(entry * 0.45, 1))
+        gain3 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * spot_m3, K, max(T_now - 2700 / 31536000, 1e-5), iv, opt_needed)[0] - entry, 1), round(entry * 0.75, 1))
 
-        p1 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * m1, K, max(T_now - 900 / 31536000, 1e-5), iv, opt_type)[0] - entry, 1), 3.5)
-        p2 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * m2, K, max(T_now - 1800 / 31536000, 1e-5), iv, opt_type)[0] - entry, 1), 8.5)
-        p3 = max(round(bs_price_and_greeks(nifty_ltp + d_sign * m3, K, max(T_now - 2700 / 31536000, 1e-5), iv, opt_type)[0] - entry, 1), 14.0)
+        sl_pct = 0.28 if tier_name == "OTM" else (0.22 if tier_name == "ATM" else 0.16)
+        sl_pts = max(round(entry * sl_pct, 1), 2.0)
 
-        sl_pts = max(round(entry * 0.30, 1), 1.8)
-        return {
+        tier_results[tier_name] = {
             **best,
+            "tier": tier_name,
+            "tier_label": cfg["label"],
             "sl": max(round(entry - sl_pts, 1), 1.0),
             "sl_pts": sl_pts,
-            "t1": round(entry + p1, 1), "p1": p1,
-            "t2": round(entry + p2, 1), "p2": p2,
-            "t3": round(entry + p3, 1), "p3": p3,
+            "t1": round(entry + gain1, 1), "p1": gain1, "spot_t1": round(nifty_ltp + d_sign * spot_m1, 1),
+            "t2": round(entry + gain2, 1), "p2": gain2, "spot_t2": round(nifty_ltp + d_sign * spot_m2, 1),
+            "t3": round(entry + gain3, 1), "p3": gain3, "spot_t3": round(nifty_ltp + d_sign * spot_m3, 1),
             "delta": round(delta, 2),
             "gamma": round(gamma, 4),
             "theta": round(theta_day, 2),
             "iv": round(iv * 100, 1),
-            "spot_t2": round(nifty_ltp + d_sign * m2, 1),
         }
 
-    return enrich_strike(ce_list, "CE"), enrich_strike(pe_list, "PE"), pcr
+    return tier_results, pcr
 
 
-# ------------------------- MULTI-TIMEFRAME AI ENGINE -------------------------
+# ==================== MULTI-TIMEFRAME AI ENGINE ====================
 def fetch_candles(smart_api, interval, days):
     abhi = now_ist()
     try:
@@ -358,8 +415,8 @@ def fetch_candles(smart_api, interval, days):
             "todate": abhi.strftime("%Y-%m-%d %H:%M")
         })
     except Exception as e:
-        logging.warning("Candle API wait: %s", e)
-        time.sleep(2.0)
+        logging.warning("Candle API retry: %s", e)
+        time.sleep(1.5)
         return None
     if not res or not res.get("status") or not res.get("data"):
         return None
@@ -369,41 +426,47 @@ def fetch_candles(smart_api, interval, days):
     return df
 
 
-def analyze_nifty_ai_smc(smart_api):
+def analyze_nifty_pro(smart_api):
     df3_raw = fetch_candles(smart_api, "THREE_MINUTE", 3)
-    if df3_raw is None or len(df3_raw) < 60:
+    if df3_raw is None or len(df3_raw) < 55:
         return None, None
 
     df15_raw = fetch_candles(smart_api, "FIFTEEN_MINUTE", 5)
     htf_trend = 0
-    if df15_raw is not None and len(df15_raw) > 30:
+    htf_res, htf_sup = None, None
+    if df15_raw is not None and len(df15_raw) > 35:
         df15 = add_indicators(df15_raw.iloc[:-1].reset_index(drop=True))
         h = df15.iloc[-1]
+        htf_res = float(h["major_res"]) if not pd.isna(h["major_res"]) else None
+        htf_sup = float(h["major_sup"]) if not pd.isna(h["major_sup"]) else None
         if not pd.isna(h["ema21"]):
-            htf_trend = 1 if (h["ema9"] > h["ema21"] and h["supertrend_dir"] == 1) else (-1 if (h["ema9"] < h["ema21"] and h["supertrend_dir"] == -1) else 0)
+            if h["ema9"] > h["ema21"] and h["supertrend_dir"] == 1:
+                htf_trend = 1
+            elif h["ema9"] < h["ema21"] and h["supertrend_dir"] == -1:
+                htf_trend = -1
 
     live_spot = round(float(df3_raw.iloc[-1]["close"]), 2)
     df_closed = add_indicators(df3_raw.iloc[:-1].reset_index(drop=True))
     c, p, live_c = df_closed.iloc[-1], df_closed.iloc[-2], df3_raw.iloc[-1]
 
-    req = ["ema9", "ema15", "ema50", "res_channel", "sup_channel", "macd", "macd_sig", "supertrend_dir", "rsi", "atr", "adx"]
+    req = ["ema9", "ema15", "ema50", "res_10", "sup_10", "macd", "macd_sig", "supertrend_dir", "rsi", "atr", "adx"]
     if any(pd.isna(c[k]) for k in req):
         return None, live_spot
 
     c_range = c["high"] - c["low"]
     c_body = abs(c["close"] - c["open"])
-    if c_range <= 0 or (c_body / c_range) < 0.32 or c_body > (2.0 * c["atr"]):
+    if c_range <= 0 or (c_body / c_range) < 0.25:
         return None, live_spot
 
-    ema_cross_long = ema_9_15_crossed(df_closed, "LONG", 4) and (c["ema9"] > c["ema15"])
-    ema_cross_short = ema_9_15_crossed(df_closed, "SHORT", 4) and (c["ema9"] < c["ema15"])
-    sr_break_long = (c["close"] > c["res_channel"]) and (p["close"] <= p["res_channel"])
-    sr_break_short = (c["close"] < c["sup_channel"]) and (p["close"] >= p["sup_channel"])
+    ema_cross_long = ema_9_15_crossed(df_closed, "LONG", 5) and (c["ema9"] > c["ema15"])
+    ema_cross_short = ema_9_15_crossed(df_closed, "SHORT", 5) and (c["ema9"] < c["ema15"])
+    sr_break_long = (c["close"] > c["res_10"]) and (p["close"] <= p["res_10"])
+    sr_break_short = (c["close"] < c["sup_10"]) and (p["close"] >= p["sup_10"])
     ema_push_long = (c["ema9"] > c["ema15"]) and (c["close"] > c["ema9"]) and (p["close"] <= p["ema9"])
     ema_push_short = (c["ema9"] < c["ema15"]) and (c["close"] < c["ema9"]) and (p["close"] >= p["ema9"])
 
     bull_sweep, bear_sweep = detect_liquidity_sweep(df_closed)
-    bull_engulf, bear_engulf = detect_engulfing(df_closed)
+    bull_engulf, bear_engulf = detect_order_block_engulfing(df_closed)
     bull_fvg, bear_fvg = detect_fvg_retest(df_closed)
     bull_fibo, bear_fibo = detect_fibo_golden_pocket(df_closed)
 
@@ -413,35 +476,36 @@ def analyze_nifty_ai_smc(smart_api):
     trigger_long = ema_cross_long or sr_break_long or ema_push_long or smc_long
     trigger_short = ema_cross_short or sr_break_short or ema_push_short or smc_short
 
-    macd_long = (c["macd"] > c["macd_sig"]) or bull_sweep or bull_engulf
-    macd_short = (c["macd"] < c["macd_sig"]) or bear_sweep or bear_engulf
-    trend_long = (c["supertrend_dir"] == 1) or (c["close"] > c["ema50"]) or bull_sweep
-    trend_short = (c["supertrend_dir"] == -1) or (c["close"] < c["ema50"]) or bear_sweep
+    macd_long = (c["macd"] > c["macd_sig"]) or (c["macd_hist"] > p["macd_hist"])
+    macd_short = (c["macd"] < c["macd_sig"]) or (c["macd_hist"] < p["macd_hist"])
+    trend_long = (c["supertrend_dir"] == 1) or (c["close"] > c["ema21"]) or bull_sweep
+    trend_short = (c["supertrend_dir"] == -1) or (c["close"] < c["ema21"]) or bear_sweep
 
-    if c["adx"] <= 16.5 and not (bull_sweep or bear_sweep or bull_engulf or bear_engulf):
+    if c["adx"] < 14.0 and not (bull_sweep or bear_sweep or bull_engulf or bear_engulf):
         return None, live_spot
 
-    live_ok_long = live_c["close"] >= (c["close"] - 0.35 * c["atr"])
-    live_ok_short = live_c["close"] <= (c["close"] + 0.35 * c["atr"])
+    live_ok_long = live_c["close"] >= (c["close"] - 0.45 * c["atr"])
+    live_ok_short = live_c["close"] <= (c["close"] + 0.45 * c["atr"])
 
-    long_confirmed = trigger_long and macd_long and trend_long and live_ok_long and c["close"] > c["open"] and (42 <= c["rsi"] <= 73)
-    short_confirmed = trigger_short and macd_short and trend_short and live_ok_short and c["close"] < c["open"] and (27 <= c["rsi"] <= 58)
+    long_confirmed = trigger_long and macd_long and trend_long and live_ok_long and c["close"] > c["open"] and (40 <= c["rsi"] <= 75)
+    short_confirmed = trigger_short and macd_short and trend_short and live_ok_short and c["close"] < c["open"] and (25 <= c["rsi"] <= 60)
 
     if not long_confirmed and not short_confirmed:
         return None, live_spot
 
     is_long = long_confirmed
     setups = []
-    score = 8.2
+    score = 8.0
+
     if is_long:
         if htf_trend == 1:
-            setups.append("15m Trend Align")
-            score += 0.4
+            setups.append("15m Bull Trend")
+            score += 0.5
         if bull_sweep:
             setups.append("Liquidity Sweep")
             score += 0.5
         if bull_engulf:
-            setups.append("SMC Engulfing OB")
+            setups.append("SMC Order Block")
             score += 0.4
         if bull_fvg:
             setups.append("FVG Retest")
@@ -450,20 +514,20 @@ def analyze_nifty_ai_smc(smart_api):
             setups.append("Fibo 61.8% Pocket")
             score += 0.4
         if ema_cross_long or ema_push_long:
-            setups.append("EMA 9/15 Cross")
+            setups.append("EMA 9/15 Momentum")
             score += 0.3
         if sr_break_long:
-            setups.append("SR(10) Breakout")
-            score += 0.3
+            setups.append("Resistance Breakout")
+            score += 0.4
     else:
         if htf_trend == -1:
-            setups.append("15m Trend Align")
-            score += 0.4
+            setups.append("15m Bear Trend")
+            score += 0.5
         if bear_sweep:
             setups.append("Liquidity Sweep")
             score += 0.5
         if bear_engulf:
-            setups.append("SMC Engulfing OB")
+            setups.append("SMC Order Block")
             score += 0.4
         if bear_fvg:
             setups.append("FVG Retest")
@@ -472,70 +536,81 @@ def analyze_nifty_ai_smc(smart_api):
             setups.append("Fibo 61.8% Pocket")
             score += 0.4
         if ema_cross_short or ema_push_short:
-            setups.append("EMA 9/15 Cross")
+            setups.append("EMA 9/15 Momentum")
             score += 0.3
         if sr_break_short:
-            setups.append("SR(10) Breakout")
-            score += 0.3
+            setups.append("Support Breakdown")
+            score += 0.4
 
-    if c["adx"] >= 21:
+    vol_spike = c["vol_ratio"] >= 1.25
+    if vol_spike:
+        setups.append(f"Vol Spike ({round(c['vol_ratio'], 1)}x)")
         score += 0.3
+    if c["adx"] >= 20:
+        score += 0.3
+
     accuracy = min(round(score, 1), 9.9)
+
+    next_res = round(htf_res if (htf_res and htf_res > live_spot + 20) else (live_spot + max(c["atr"] * 4.0, 65.0)), 1)
+    next_sup = round(htf_sup if (htf_sup and htf_sup < live_spot - 20) else (live_spot - max(c["atr"] * 4.0, 65.0)), 1)
+    room_pts = round((next_res - live_spot) if is_long else (live_spot - next_sup), 1)
 
     return {
         "is_long": is_long,
         "opt_type": "CE" if is_long else "PE",
         "accuracy": accuracy,
-        "setup_text": " + ".join(setups[:3]),
+        "setup_text": " + ".join(setups[:3]) if setups else "EMA + Supertrend Breakout",
         "nifty_spot": live_spot,
         "atr": round(float(c["atr"]), 2),
         "adx": round(float(c["adx"]), 1),
         "rsi": round(float(c["rsi"]), 1),
-        "htf_text": "Bullish" if htf_trend == 1 else ("Bearish" if htf_trend == -1 else "Neutral")
+        "next_res": next_res,
+        "next_sup": next_sup,
+        "room_pts": max(room_pts, 40.0),
+        "htf_trend": htf_trend,
+        "htf_text": "Bullish" if htf_trend == 1 else ("Bearish" if htf_trend == -1 else "Sideways/Reversal"),
     }, live_spot
 
 
-def build_alert_message(sig, ce_q, pe_q, pcr, expiry_str, abhi):
+def select_active_tiers(sig, tier_results):
+    selected = []
+    if sig["adx"] >= 19.0 and "OTM" in tier_results:
+        selected.append("OTM")
+    if "ATM" in tier_results:
+        selected.append("ATM")
+    if "ITM" in tier_results:
+        selected.append("ITM")
+    return selected
+
+
+def build_tier_message(sig, q, pcr, expiry_str, abhi):
     is_long = sig["is_long"]
-    icon = "🟢" if is_long else "🔴"
-    main_dir = "BUY CALL (CE) — BULLISH BREAKOUT" if is_long else "BUY PUT (PE) — BEARISH BREAKDOWN"
-    primary = ce_q if is_long else pe_q
-    hedge = pe_q if is_long else ce_q
+    tier = q["tier"]
+    badge = "🟢" if is_long else "🔴"
+    dir_txt = "BUY CALL (CE) — BULLISH" if is_long else "BUY PUT (PE) — BEARISH"
+    wall_txt = f"Next Resistance: <b>{sig['next_res']}</b> (+{sig['room_pts']} pts room)" if is_long else f"Next Support: <b>{sig['next_sup']}</b> (-{sig['room_pts']} pts room)"
 
     lines = [
-        f"{icon} <b>AI SMART NIFTY SNIPER ({sig['accuracy']}/10)</b>",
-        f"🔥 <b>SIGNAL: {main_dir}</b>",
-        f"📊 Spot: <b>{sig['nifty_spot']}</b> | 15m: {sig['htf_text']} | PCR: {pcr}",
+        f"{badge} <b>[{tier} SIGNAL] JS ALGO NIFTY PRO ({sig['accuracy']}/10)</b>",
+        f"🏷️ <b>Tier: {q['tier_label']}</b>",
+        f"🔥 <b>Action: {dir_txt}</b>",
+        f"📊 NIFTY Spot: <b>{sig['nifty_spot']}</b> | 15m: {sig['htf_text']} | PCR: {pcr}",
+        f"🧱 {wall_txt}",
         f"📈 ADX: {sig['adx']} | RSI: {sig['rsi']} | ATR: {sig['atr']} | Exp: {expiry_str}",
         "━━━━━━━━━━━━━━━━━━━━",
-    ]
-
-    if primary:
-        lines.extend([
-            f"🎯 <b>PRIMARY LOW-PREMIUM BUY ({primary['opt']}):</b>",
-            f"📌 Strike: <code>{primary['symbol']}</code> (OI: {primary['oi']:,})",
-            f"💰 <b>Entry: Rs {primary['ltp']}</b> (Rs 5 - Rs 12 Zone)",
-            f"⚡ <b>T1:</b> Rs {primary['t1']} (<b>+{primary['p1']} pts</b>)",
-            f"⚡ <b>T2:</b> Rs {primary['t2']} (<b>+{primary['p2']} pts</b> | Spot {primary['spot_t2']})",
-            f"⚡ <b>T3:</b> Rs {primary['t3']} (<b>+{primary['p3']} pts</b>)",
-            f"🛡️ <b>Strict SL:</b> Rs {primary['sl']} (-{primary['sl_pts']} pts)",
-            f"🧠 <b>AI Greeks:</b> Delta {primary['delta']} | Gamma {primary['gamma']} | Theta {primary['theta']}/day | IV {primary['iv']}%",
-        ])
-
-    if hedge:
-        lines.extend([
-            "━━━━━━━━━━━━━━━━━━━━",
-            f"⚖️ <b>OPPOSITE SIDE ({hedge['opt']} Low-Premium Reference):</b>",
-            f"📌 <code>{hedge['symbol']}</code> @ <b>Rs {hedge['ltp']}</b> | Projected Move: +{hedge['p1']} to +{hedge['p2']} pts (if reversal)",
-        ])
-
-    lines.extend([
+        f"📌 <b>Strike:</b> <code>{q['symbol']}</code> (OI: {q['oi']:,})",
+        f"💰 <b>Confirm Entry:</b> <b>Rs {q['ltp']}</b>",
+        f"⚡ <b>T1 (Safe Book):</b> Rs {q['t1']} (<b>+{q['p1']} pts</b> | Spot {q['spot_t1']})",
+        f"⚡ <b>T2 (R/S Target):</b> Rs {q['t2']} (<b>+{q['p2']} pts</b> | Spot {q['spot_t2']})",
+        f"⚡ <b>T3 (Full Rally):</b> Rs {q['t3']} (<b>+{q['p3']} pts</b> | Spot {q['spot_t3']})",
+        f"🛡️ <b>Strict SL:</b> Rs {q['sl']} (<b>-{q['sl_pts']} pts</b>)",
+        f"🧠 <b>Option Greeks:</b> Delta {q['delta']} | Gamma {q['gamma']} | Theta {q['theta']}/day | IV {q['iv']}%",
         "━━━━━━━━━━━━━━━━━━━━",
         f"📐 <b>A-to-Z SMC Setup:</b> {sig['setup_text']}",
-        "✅ <b>Confirm:</b> 15m + 3m EMA + Supertrend + MACD + RSI",
+        "✅ <b>Confirm:</b> 15m + 3m EMA + Supertrend + MACD + RSI + R/S",
         f"⏰ {abhi.strftime('%d-%b-%Y %I:%M:%S %p IST')}",
-        "💡 <i>Black-Scholes + Gamma projection hai; T1 (+5 to +10 pts) par partial book karke SL cost par laayein.</i>"
-    ])
+        "💡 <i>T1 hit hote hi 50% quantity book karein aur SL ko Entry price par shift kar dein!</i>"
+    ]
     return "\n".join(lines)
 
 
@@ -545,32 +620,43 @@ def run_bot():
         logging.info("Market closed (09:15 AM - 03:30 PM Mon-Fri).")
         return
 
+    st = load_state()
     smart_api = login_angel_one()
     current_opts, expiry_str, expiry_dt = load_nifty_options_master()
 
-    logging.info("AI Smart NIFTY Sniper Online | Expiry: %s", expiry_str)
+    if not st.get("morning_ping"):
+        send_telegram(
+            f"🚀 <b>JS ALGO NIFTY PRO — ONLINE</b>\n"
+            f"📅 Date: {abhi.strftime('%d-%b-%Y')} | Expiry: <b>{expiry_str}</b>\n"
+            f"🎯 Active Tiers: <b>OTM (₹6-20) | ATM (₹20-40) | ITM (₹50-200)</b>\n"
+            f"📡 Scanning 15m + 3m SMC, Support/Resistance & Volume..."
+        )
+        st["morning_ping"] = True
+        save_state(st)
 
     start_ts = time.time()
-    last_signal_key = None
-
     while (time.time() - start_ts) < MAX_SESSION_SEC:
         abhi = now_ist()
         if not is_market_hours(abhi):
             break
 
-        sig, live_spot = analyze_nifty_ai_smc(smart_api)
+        sig, live_spot = analyze_nifty_pro(smart_api)
         if sig:
-            sig_key = f"{sig['opt_type']}_{sig['setup_text']}"
-            if sig_key != last_signal_key:
-                ce_q, pe_q, pcr = scan_ce_pe_low_premiums(
-                    smart_api, current_opts, sig["nifty_spot"], expiry_dt, sig["atr"], sig["is_long"]
+            bucket = f"{sig['opt_type']}_{abhi.hour}_{abhi.minute // 30}"
+            if bucket not in st["sent_signals"]:
+                tier_results, pcr = scan_all_option_tiers(
+                    smart_api, current_opts, sig["nifty_spot"], expiry_dt, sig
                 )
-                if (sig["is_long"] and ce_q) or (not sig["is_long"] and pe_q):
-                    msg = build_alert_message(sig, ce_q, pe_q, pcr, expiry_str, abhi)
-                    send_telegram(msg)
-                    last_signal_key = sig_key
+                active_tiers = select_active_tiers(sig, tier_results)
+                if active_tiers:
+                    for t_name in active_tiers:
+                        msg = build_tier_message(sig, tier_results[t_name], pcr, expiry_str, abhi)
+                        send_telegram(msg)
+                        time.sleep(0.8)
+                    st["sent_signals"][bucket] = abhi.strftime("%H:%M:%S")
+                    save_state(st)
         else:
-            logging.info("NIFTY Spot %s — AI Scanning 15m + 3m A-to-Z SMC...", live_spot)
+            logging.info("NIFTY Spot %s — Scanning OTM / ATM / ITM Pro Setups...", live_spot)
 
         time.sleep(SCAN_INTERVAL_SEC)
 
