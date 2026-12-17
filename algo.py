@@ -29,7 +29,7 @@ TIERS = {
 MIN_CONFLUENCE_VOTES = 7   # Out of 12 total indicator confirmations
 RISK_FREE = 0.07
 IST = timezone(timedelta(hours=5, minutes=30))
-SCAN_INTERVAL_SEC = 25
+SCAN_INTERVAL_SEC = 60     # FIXED: 60s gap to stop Angel One rate-limit error
 MAX_SESSION_SEC = 275
 STATE_FILE = "js_algo_state.json"
 
@@ -260,7 +260,6 @@ def scan_live_option_tiers(smart_api, current_opts, nifty_ltp, expiry_dt, sig):
     opt_needed = sig["opt_type"]
     d_sign = 1 if opt_needed == "CE" else -1
 
-    # Pure moneyness strikes (no price limit)
     target_strikes = {
         "ATM": atm_strike,
         "OTM": atm_strike + (d_sign * TIERS["OTM"]["offset"]),
@@ -287,7 +286,7 @@ def scan_live_option_tiers(smart_api, current_opts, nifty_ltp, expiry_dt, sig):
     quotes = []
     for i in range(0, len(tokens), 50):
         try:
-            time.sleep(0.3)
+            time.sleep(0.6)
             res = smart_api.getMarketData("FULL", {"NFO": tokens[i:i + 50]})
             for q in (res.get("data") or {}).get("fetched", []):
                 tok = str(q.get("symbolToken"))
@@ -361,7 +360,7 @@ def fetch_candles(smart_api, interval, days):
         })
     except Exception as e:
         logging.warning("Candle API retry: %s", e)
-        time.sleep(1.2)
+        time.sleep(2.5)
         return None
     if not res or not res.get("status") or not res.get("data"):
         return None
@@ -376,6 +375,7 @@ def analyze_all_indicators(smart_api):
     if df3_raw is None or len(df3_raw) < 55:
         return None, None
 
+    time.sleep(2.0)  # FIXED: Gap between 3m and 15m candle calls to avoid rate limit
     df15_raw = fetch_candles(smart_api, "FIFTEEN_MINUTE", 5)
     htf_trend, htf_res, htf_sup = 0, None, None
     if df15_raw is not None and len(df15_raw) > 35:
@@ -399,73 +399,61 @@ def analyze_all_indicators(smart_api):
 
     bull_votes, bear_votes = [], []
 
-    # 1. EMA 9/15/21 Alignment
     if c["ema9"] > c["ema15"] and c["close"] > c["ema21"]:
         bull_votes.append("EMA 9/15/21")
     elif c["ema9"] < c["ema15"] and c["close"] < c["ema21"]:
         bear_votes.append("EMA 9/15/21")
 
-    # 2. Hull MA (20) Trend
     if c["close"] > c["hma20"]:
         bull_votes.append("HMA 20")
     else:
         bear_votes.append("HMA 20")
 
-    # 3. Supertrend (10, 3)
     if c["supertrend_dir"] == 1:
         bull_votes.append("Supertrend")
     else:
         bear_votes.append("Supertrend")
 
-    # 4. Ichimoku Tenkan/Kijun
     if c["tenkan"] > c["kijun"]:
         bull_votes.append("Ichimoku")
     elif c["tenkan"] < c["kijun"]:
         bear_votes.append("Ichimoku")
 
-    # 5. MACD Momentum
     if c["macd"] > c["macd_sig"] and c["macd_hist"] >= p["macd_hist"]:
         bull_votes.append("MACD")
     elif c["macd"] < c["macd_sig"] and c["macd_hist"] <= p["macd_hist"]:
         bear_votes.append("MACD")
 
-    # 6. RSI (14) Zone
     if 46 <= c["rsi"] <= 74:
         bull_votes.append("RSI")
     elif 26 <= c["rsi"] <= 54:
         bear_votes.append("RSI")
 
-    # 7. StochRSI
     if c["stoch_k"] > 50 and c["stoch_k"] > p["stoch_k"]:
         bull_votes.append("StochRSI")
     elif c["stoch_k"] < 50 and c["stoch_k"] < p["stoch_k"]:
         bear_votes.append("StochRSI")
 
-    # 8. CCI (20)
     if c["cci"] > 40:
         bull_votes.append("CCI")
     elif c["cci"] < -40:
         bear_votes.append("CCI")
 
-    # 9. 15m HTF Trend
     if htf_trend == 1:
         bull_votes.append("15m HTF")
     elif htf_trend == -1:
         bear_votes.append("15m HTF")
 
-    # 10. Candle Action + Breakout/Sweep
     if c["close"] > c["open"] and (c["close"] > c["res_10"] or (c["low"] < c["sup_10"] and c["close"] > c["sup_10"])):
         bull_votes.append("Breakout/Sweep")
     elif c["close"] < c["open"] and (c["close"] < c["sup_10"] or (c["high"] > c["res_10"] and c["close"] < c["res_10"])):
         bear_votes.append("Breakdown/Sweep")
 
-    # 11. Bollinger-Keltner Volatility
     if c["close"] > c["bb_upper"]:
         bull_votes.append("BB Release")
     elif c["close"] < c["bb_lower"]:
         bear_votes.append("BB Release")
 
-    # 12. Volume Confirmation
     if c["vol_ratio"] >= 1.2:
         if c["close"] > c["open"]:
             bull_votes.append(f"Vol {round(c['vol_ratio'], 1)}x")
