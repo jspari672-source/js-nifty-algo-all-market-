@@ -86,8 +86,8 @@ def yahoo_chart(symbol, rng="5d", interval="5m"):
 
 
 def send_telegram(text):
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "9211245162:AAEaFJralBido87IvC32lVgKjnHXRkI1Oio").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "8614440597").strip()
     if not token or not chat_id:
         print("[INFO] Telegram secrets missing; printing message only:\n" + text)
         return False
