@@ -1,0 +1,30 @@
+name: India Stock & Option Scanner
+
+on:
+  schedule:
+    # Mon-Fri har 15 min (04:00 UTC = 9:30 AM IST, 10:00 UTC = 3:30 PM IST)
+    - cron: "*/15 4-10 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Scan mode (auto, daily, orb)"
+        required: true
+        default: "auto"
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run India Scanner
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 india_scanner.py "${{ inputs.mode || 'auto' }}"
