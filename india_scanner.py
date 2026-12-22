@@ -17,10 +17,10 @@ from SmartApi import SmartConnect
 
 API_KEY = (os.getenv("ANGEL_API_KEY") or "PWteqQyK").strip()
 CLIENT_ID = (os.getenv("ANGEL_CLIENT_ID") or "J53344693").strip()
-PASSWORD = (os.getenv("ANGEL_PASSWORD") or "1992").strip()
+PASSWORD = (os.getenv("ANGEL_PASSWORD") or "50750").strip()
 TOTP_SECRET = (os.getenv("ANGEL_TOTP_SECRET") or "ZU4PXBTL546UV3AKOJSOK2PPTY").strip()
 
-BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9211245162:AAEaFJralBido87IvC32lVgKjnHXRkI1Oio").strip()
+BOT_TOKEN = (os.getenv("TELEGRAM_TOKEN") or "9274842150:AAG16_g8uks1ute_sEfT5I3G91P_0V5YZ-A").strip()
 CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 
 # Low Premium Target Zone: Rs 6, 8, 10, 11, 13, 15, 20
@@ -367,13 +367,18 @@ def analyze_nifty_early_smc(smart_api):
     to_date = abhi.strftime("%Y-%m-%d %H:%M")
     from_date = (abhi - timedelta(days=3)).strftime("%Y-%m-%d 09:15")
 
-    res = smart_api.getCandleData({
-        "exchange": "NSE",
-        "symboltoken": "99926000",
-        "interval": "THREE_MINUTE",
-        "fromdate": from_date,
-        "todate": to_date
-    })
+    try:
+        res = smart_api.getCandleData({
+            "exchange": "NSE",
+            "symboltoken": "99926000",
+            "interval": "THREE_MINUTE",
+            "fromdate": from_date,
+            "todate": to_date
+        })
+    except Exception as e:
+        logging.warning("Rate limit / Candle fetch error: %s — 25 sec wait...", e)
+        time.sleep(25)
+        return None
 
     if not res or not res.get("status") or not res.get("data"):
         logging.warning("Candle data fetch empty.")
