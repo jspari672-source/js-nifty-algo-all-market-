@@ -30,7 +30,7 @@ IDEAL_PREMIUM = 11.5
 ANTI_HUNT_SL_POINTS = 3.0
 
 IST = timezone(timedelta(hours=5, minutes=30))
-SCAN_INTERVAL_SEC = 20
+SCAN_INTERVAL_SEC = 45
 MAX_SESSION_SEC = 320  # 5 min 20 sec clean loop per GitHub cron trigger
 
 logging.basicConfig(
@@ -315,7 +315,7 @@ def scan_best_strike(smart_api, current_opts, nifty_ltp, opt_type):
         tok = row["token"]
         strike_val = int(row["strike_num"])
         try:
-            time.sleep(0.18)
+            time.sleep(1.0)
             res = smart_api.ltpData("NFO", sym, tok)
             if not res or not res.get("status"):
                 continue
