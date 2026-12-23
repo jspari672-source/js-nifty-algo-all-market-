@@ -21,8 +21,8 @@ import pandas as pd
 import yfinance as yf
 
 # ======================= CONFIGURATION =======================
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "9211245162:AAEaFJralBido87IvC32lVgKjnHXRkI1Oio").strip()
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "8614440597").strip()
 
 SYMBOL = "^NSEI"             # NIFTY 50 Spot
 STEP = 50                    # Strike step
