@@ -9,8 +9,8 @@ import yfinance as yf
 from datetime import datetime, timedelta, timezone
 
 # ================= CONFIGURATION =================
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "YOUR_TELEGRAM_BOT_TOKEN"
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID") or "YOUR_TELEGRAM_CHAT_ID"
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "9211245162:AAEaFJralBido87IvC32lVgKjnHXRkI1Oio"
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID") or "8614440597"
 
 STATE_FILE = "js_algo_pro_state.json"
 MIN_PREMIUM = 6.0
