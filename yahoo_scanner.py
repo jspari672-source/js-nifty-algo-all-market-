@@ -9,8 +9,8 @@ import yfinance as yf
 
 # JS ALGO PRO SMC NIFTY 50 OPTIONS BOT (signal only, order nahi lagata)
 # Yahoo Finance data. Sirf Nifty spot signal, option premium nahi
-BOT_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
-CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "").strip()
+BOT_TOKEN = os.getenv("TELEGRAM_TOKEN", "9211245162:AAEaFJralBido87IvC32lVgKjnHXRkI1Oio").strip()
+CHAT_ID = (os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID") or "8614440597").strip()
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SCAN_INTERVAL_SEC = 45
