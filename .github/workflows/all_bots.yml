@@ -40,11 +40,11 @@ jobs:
           echo "=== Running js_algo_pro_smc.py ==="
           python js_algo_pro_smc.py || echo "js_algo_pro_smc.py error"
 
-          echo "=== Running nifty_yfinance_bot.py ==="
-          python nifty_yfinance_bot.py || echo "nifty_yfinance_bot.py error"
+          echo "=== Running nifty_yfinance_bot.py (90s) ==="
+          timeout 90 python nifty_yfinance_bot.py || echo "nifty_yfinance_bot.py done"
 
-          echo "=== Running yahoo_scanner.py ==="
-          python yahoo_scanner.py || echo "yahoo_scanner.py error"
+          echo "=== Running yahoo_scanner.py (90s) ==="
+          timeout 90 python yahoo_scanner.py || echo "yahoo_scanner.py done"
 
       - name: Save State
         run: |
