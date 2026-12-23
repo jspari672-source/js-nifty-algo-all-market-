@@ -1,14 +1,3 @@
-#!/usr/bin/env python3
-"""
-JS ALGO PRO SMC (9.0/10) — Advance NIFTY Options Scanner (No Angel One ID Required)
-Includes:
-- Exact Telegram format matching JS ALGO PRO SMC
-- Liquidity Sweep + MACD + Supertrend + EMA 50 confirmation
-- Black-Scholes Greeks (Delta, Gamma, Theta) & Spot-to-Premium Move Calculator
-- Advance Reversal & Pullback Zones (PDH/PDL, ATR Daily Range, Swing High/Low)
-- Zero Angel One API needed (uses yfinance + Telegram only)
-"""
-
 import datetime
 import math
 import os
