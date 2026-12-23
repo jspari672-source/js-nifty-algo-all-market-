@@ -434,6 +434,10 @@ def analyze_nifty_early_smc(smart_api):
 
     trend_long = (c["supertrend_dir"] == 1) or (c["close"] > c["ema50"]) or bull_sweep
     trend_short = (c["supertrend_dir"] == -1) or (c["close"] < c["ema50"]) or bear_sweep
+    
+    logging.info("ADX=%.1f RSI=%.1f trigL=%s trigS=%s macdL=%s macdS=%s trendL=%s trendS=%s",
+                 c["adx"], c["rsi"], trigger_long, trigger_short,
+                 macd_long, macd_short, trend_long, trend_short)
 
     if c["adx"] <= 16.0 and not (bull_sweep or bear_sweep or bull_engulf or bear_engulf):
         return None
