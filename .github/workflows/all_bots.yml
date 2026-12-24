@@ -1,4 +1,4 @@
-name: Run All 4 NIFTY Bots
+name: Run All 5 NIFTY Bots
 
 on:
   schedule:
@@ -25,7 +25,7 @@ jobs:
       - name: Install dependencies
         run: pip install yfinance pandas numpy requests smartapi-python pyotp logzero websocket-client ccxt
 
-      - name: Run All 4 Bots
+      - name: Run All 5 Bots
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -39,6 +39,9 @@ jobs:
 
           echo "=== Running js_algo_pro_smc.py ==="
           python js_algo_pro_smc.py || echo "js_algo_pro_smc.py error"
+
+          echo "=== Running nifty_sensex_mtf_sniper.py ==="
+          python nifty_sensex_mtf_sniper.py || echo "nifty_sensex_mtf_sniper.py error"
 
           echo "=== Running nifty_yfinance_bot.py (90s) ==="
           timeout 90 python nifty_yfinance_bot.py || echo "nifty_yfinance_bot.py done"
