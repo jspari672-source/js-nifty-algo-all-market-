@@ -1,8 +1,9 @@
-name: Run All 5 NIFTY Bots
+name: Run All 5 NIFTY Bots (2 Shifts)
 
 on:
   schedule:
-    - cron: '*/5 3-10 * * 1-5'
+    - cron: '30 3 * * 1-5'   # Shift 1: 9:00 AM IST (Mon-Fri)
+    - cron: '30 7 * * 1-5'   # Shift 2: 1:00 PM IST (Mon-Fri)
   workflow_dispatch:
 
 permissions:
@@ -11,6 +12,7 @@ permissions:
 jobs:
   run-all-bots:
     runs-on: ubuntu-latest
+    timeout-minutes: 260     # ~4 ghante 20 min max per shift (6-hour limit ke andar safe)
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -25,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: pip install yfinance pandas numpy requests smartapi-python pyotp logzero websocket-client ccxt
 
-      - name: Run All 5 Bots
+      - name: Run All 5 Bots (Continuous Shift Loop)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -34,24 +36,49 @@ jobs:
           ANGEL_PASSWORD: ${{ secrets.ANGEL_PASSWORD }}
           ANGEL_TOTP_SECRET: ${{ secrets.ANGEL_TOTP_SECRET }}
         run: |
-          echo "=== Running 5. js_pro_v2.py ==="
-          python "5. js_pro_v2.py" || echo "5. js_pro_v2.py error"
+          # Shift 1: 9:00 AM - 1:00 PM IST (end 13:00 IST)
+          # Shift 2: 1:00 PM - 4:00 PM IST (end 16:00 IST)
+          START_MINS=$(TZ=Asia/Kolkata date +'%H * 60 + %M' | bc)
+          if [ "$START_MINS" -lt 780 ]; then
+            END_MINS=780   # 13:00 IST (1:00 PM)
+            SHIFT="Shift 1 (9:00 AM - 1:00 PM IST)"
+          else
+            END_MINS=960   # 16:00 IST (4:00 PM)
+            SHIFT="Shift 2 (1:00 PM - 4:00 PM IST)"
+          fi
+          echo "Starting $SHIFT..."
 
-          echo "=== Running js_algo_pro_smc.py ==="
-          python js_algo_pro_smc.py || echo "js_algo_pro_smc.py error"
+          while true; do
+            NOW_MINS=$(TZ=Asia/Kolkata date +'%H * 60 + %M' | bc)
+            NOW_TIME=$(TZ=Asia/Kolkata date +'%H:%M IST')
+            if [ "$NOW_MINS" -ge "$END_MINS" ]; then
+              echo "Shift end reached ($NOW_TIME). Stopping cleanly."
+              break
+            fi
 
-          echo "=== Running nifty_sensex_mtf_sniper.py ==="
-          python nifty_sensex_mtf_sniper.py || echo "nifty_sensex_mtf_sniper.py error"
+            echo "========== Cycle @ $NOW_TIME =========="
 
-          echo "=== Running nifty_yfinance_bot.py (90s) ==="
-          timeout 90 python nifty_yfinance_bot.py || echo "nifty_yfinance_bot.py done"
+            echo "=== Running 5. js_pro_v2.py ==="
+            python "5. js_pro_v2.py" || echo "5. js_pro_v2.py error"
 
-          echo "=== Running yahoo_scanner.py (90s) ==="
-          timeout 90 python yahoo_scanner.py || echo "yahoo_scanner.py done"
+            echo "=== Running js_algo_pro_smc.py ==="
+            python js_algo_pro_smc.py || echo "js_algo_pro_smc.py error"
 
-      - name: Save State
-        run: |
-          git config --local user.email "action@github.com"
-          git config --local user.name "GitHub Action"
-          git add *.json || true
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update states [skip ci]" && git pull --rebase && git push)
+            echo "=== Running nifty_sensex_mtf_sniper.py ==="
+            python nifty_sensex_mtf_sniper.py || echo "nifty_sensex_mtf_sniper.py error"
+
+            echo "=== Running nifty_yfinance_bot.py (90s) ==="
+            timeout 90 python nifty_yfinance_bot.py || echo "nifty_yfinance_bot.py done"
+
+            echo "=== Running yahoo_scanner.py (90s) ==="
+            timeout 90 python yahoo_scanner.py || echo "yahoo_scanner.py done"
+
+            # Save state after every cycle so Shift 2 stays in sync
+            git config --local user.email "action@github.com"
+            git config --local user.name "GitHub Action"
+            git add *.json || true
+            git diff --quiet && git diff --staged --quiet || (git commit -m "Update states [skip ci]" && git pull --rebase && git push || true)
+
+            echo "Waiting 60 seconds before next cycle..."
+            sleep 60
+          done
