@@ -1,4 +1,4 @@
-name: Run All 5 NIFTY Bots (2 Shifts)
+name: Run All 6 NIFTY Bots (2 Shifts)
 
 on:
   schedule:
@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: pip install yfinance pandas numpy requests smartapi-python pyotp logzero websocket-client ccxt
 
-      - name: Run All 5 Bots (Continuous Shift Loop)
+      - name: Run All 6 Bots (Continuous Shift Loop)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -72,6 +72,9 @@ jobs:
 
             echo "=== Running yahoo_scanner.py (90s) ==="
             timeout 90 python yahoo_scanner.py || echo "yahoo_scanner.py done"
+
+            echo "=== Running js_options_master_bot.py (90s) ==="
+            timeout 90 python js_options_master_bot.py || echo "js_options_master_bot.py error"
 
             # Save state after every cycle so Shift 2 stays in sync
             git config --local user.email "action@github.com"
